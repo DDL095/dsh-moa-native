@@ -93,14 +93,23 @@ v4.4.0 超时终态(v4.4.0 用户裁定「不要让慢模型被抛弃」):refs �
 
 ## DSH 版本兼容矩阵与版本闸(engines.dsh)
 
-**声明**: `package.json` `engines.dsh = ">=0.2.1-rc.3 <0.3.0-0"`(本改动, 随下次发布随包)。宿主闸 = dsh-app-boot `evaluatePluginCompatibility`(boot preflight 与 plugin_manager 安装/激活同一段代码执法): engines.dsh **单独决策**(忽略 peers)、`semver.satisfies(runtime, range, {includePrerelease:true})`、runtime 版本取自 **dsh-app-boot 包版本**; unmet 且无 exact 豁免 ⇒ 安装抛错 / boot 禁用该行(stderr `disabling profile plugin row …`, fail-loud 不静默)。豁免逃生舱 = `dsh plugin allow-version` / plugin_manager `set_version_exemption`(键=name@version × **精确** runtime, 须用户明确同意, 入审计)。
+**声明**: `package.json` `engines.dsh = ">=0.2.1-rc.3 <0.3.0-0"`(自 4.6.3 起随包: 加于 2026-11-18 commit `51308c5`; **npm 4.6.3 已发布**, 见 `PUBLISH-GUIDE.md`)。宿主闸 = dsh-app-boot `evaluatePluginCompatibility`(boot preflight 与 plugin_manager 安装/激活同一段代码执法): engines.dsh **单独决策**(忽略 peers)、`semver.satisfies(runtime, range, {includePrerelease:true})`、runtime 版本取自 **dsh-app-boot 包版本**; unmet 且无 exact 豁免 ⇒ 安装抛错 / boot 禁用该行(stderr `disabling profile plugin row …`, fail-loud 不静默)。豁免逃生舱 = `dsh plugin allow-version` / plugin_manager `set_version_exemption`(键=name@version × **精确** runtime, 须用户明确同意, 入审计)。
 
 **上界陷阱**: semver 排序 `0.3.0-rc.1 < 0.3.0` ⇒ 朴素 `<0.3.0` 会放行 0.3.0 的 prerelease; 封死 0.3.x 线必须 `<0.3.0-0`(dtg 探针 A6b 实证)。空串/`workspace:*` 的 engines.dsh ⇒ unmet。
 
 | 插件版本 | engines.dsh | 运行时实测 DSH 版本 | 说明 |
 |---|---|---|---|
 | 已发布 ≤4.5.3 | 无(无闸) | 0.2.1-rc.3/rc.4/rc.5(rewrite 轨)、0.2.2-alpha.2/alpha.3/rc.1(selection 轨)——六版实测(host.mjs 双轨注释) | 跨版本适配靠能力检测, 非版本号 |
-| 下次发布(dev 4.6.3+, 本改动待发) | `>=0.2.1-rc.3 <0.3.0-0` | 0.2.2-rc.1(沙箱 3081 boot 实测加载) | 闸语义探针 19/0(dtg `scripts/probe-engines-compat.mjs` 覆盖两包) |
+| 4.6.3(npm 已发布, 2026-11-18) / 4.6.4(GitHub tag+Release 已发, 2026-11-20; **是否上 npm 本机无证据**) | `>=0.2.1-rc.3 <0.3.0-0` | 0.2.2-rc.1(沙箱 3081 boot 实测加载); **0.2.3-alpha.2(生产运行时实测, 2026-11-25: pid 39756 起持续提供模型流——同会话日志 14:03–14:05 连续 `prepareCall: moa-native/G53间隔5轮MOA`, 归档轮次跨进程 36687→36903, 无退化守卫触发)** | 闸: `evaluatePluginCompatibility` 对 0.2.2-rc.1 与 0.2.3-alpha.2 均 PASS、无需豁免(2026-11-25 实跑); 闸语义探针 19/0(dtg `scripts/probe-engines-compat.mjs` 覆盖两包) |
+| **4.6.5(本版)** | 同上(未改) | **0.2.3-alpha.3(生产运行时实测, 2026-11-30 换包起持续运行; 2026-12-04 当日 trace 48 条 = fanout 10 / cache 38, 0 failed / 0 timeout, agg 48 done; `web-run.err.log` 零 moa-native 条目)** | **本版是承载 alpha.2/alpha.3 两批适配的首个版本号**; `engines.dsh` 与 `engines.node` 均未改(理由见下方"v4.6.4 熔断警示"节) |
+
+> ⚠️ **v4.6.4 发布物在 0.2.3-alpha.2/alpha.3 上启动即熔断**(2026-12-04 契约面审计发现): v4.6.4 tarball 打包于 2026-11-19/20, **早于**两批适配, 其中 `conn.requestRejection` 是无条件调用; 而 alpha.2 起该方法已被移除(alpha.3 全包 grep 零命中) ⇒ 每个 HTTP 请求抛 `TypeError` ⇒ safe-mode 连续 5 次 boot-fail ⇒ **HALTED**。`engines.dsh` 放行了该组合 ⇒ **版本闸不覆盖运行时 API 面**。本地运行位早已修好(11-24 能力检测 + 11-30 重试码), 但当时无版本号承载 ⇒ 装 4.6.4 的人踩熔断, 本机跑 4.6.4 却正常。**请用 4.6.5。**
+
+**`engines.node` 为何保持 `>=22.19.0`**: 该值是**插件自身**的下限(zstd 需求, 见 `PUBLISH-GUIDE.md`), 不是宿主下限。DSH alpha.3 自身声明 `^24.22.3 || >=26.13.1`(`v0.2.3-alpha.1/node-24-22-3` 指南条目), 由宿主独立执法; 而 `engines.dsh` 覆盖的 0.2.1-rc.3~0.2.2 线支持 Node 24.9+。若把插件收紧到 `>=24.22.3`, 会把 0.2.1/0.2.2 线上跑 Node 24.9 的**合法用户拦在门外**——是缩小支持范围, 不是修复。
+
+**alpha.2 上的实测状态(2026-11-25, 本机生产)**: 适配,**无降级**。启动即注册 `agent/pre-step` + `agent/request` + `llm/stream` 三事件与全局退化守卫; 面板通道 `nativeCfg` 网关、`panel.json` 端点、`/moa-native/live.json` 均在服务; 换包(11-24 03:37)后的会话一直在它的配方上跑。能力检测轨由 `agentHasSelect()` 在每个请求时定; 运行中的插件自报 `panel.json` → `list.effective.routeTrack="auto"` / `routeTrackEffective="auto(能力检测)"`(2026-11-25 实测, 无配置覆盖), 但面板不报检测结果本身 ⇒ **当前落在 selection 还是 rewrite 轨未直接读出**(推断 selection: alpha.2 宿主有 `agent.model.select`; 对「是否适配」无影响——两轨任一都在正常出流)。
+
+**alpha.3 上的趟轨结论(2026-12-04 源码审计, 由推断升为确证)**: 上一段"落在哪轨未直接读出"在 alpha.3 上已有静态答案——`AgentModel` 导出于 `dsh-agent`, loop 用 `new AgentModel(projections.modelSelection, session, options)` 装配 `this.model`, `model-selection.js` 有 `select()` ⇒ `agentHasSelect() === true` ⇒ `useSelectionTrack() === true` ⇒ **走 selection 轨**, `agent/request` 监听器早退(rewrite 分支在 alpha.3 不可达)。此为**源码层确证**, 非运行日志直读。
 
 **运行时适配与版本闸的分工**: 闸只管「拦住未实测的宿主线」(fail-loud forcing function); 真正的跨版本兼容由**双轨路由能力检测**承担——`agentHasSelect()` = `typeof agent.model?.select === "function"`, **绝不认版本号**(契约切换点在 0.2.2-alpha.2 而非 rc.1, 按版本号判轨必错)——加**逃生舱 `route_track`**(auto/selection/rewrite, 独立热读; 未来宿主改契约可零改码切轨, 不必等发版)。0.2.x 线内升级闸放行, 仍须跑上方升级 SOP 四项快检; 跨入 0.3.x 闸拦 ⇒ 复核契约表后发新版扩上界(或应急 exact 豁免)。
 
@@ -117,4 +126,3 @@ v4.4.0 超时终态(v4.4.0 用户裁定「不要让慢模型被抛弃」):refs �
 - `turnInSession`: 会话内真实轮次(Map<sid,n> 计数, 回填续号; `seq` 保留进程级流水号语义)
 - `ws`: 工作区短名(如 `--D-my-workspace--`; 旧行无此字段=端点读出时动态反查)
 - `restored`: 冷启动回填标记(host 启动时今日归档尾部 ≤60 条回填 ring)
-

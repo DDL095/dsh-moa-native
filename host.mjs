@@ -1225,7 +1225,7 @@ async function callRef(llm, ref, refMsgs, signal, maxTokens, settleMs, refOpts) 
  * fail-loud 边界不变: 重试耗尽仍失败=如实标 ✗(err 带 r1fix:/rN: 前缀), 不换模型不降档。 */
 const REF_RETRY_FIX_RE = /content\[\]\.thinking[^\n]*must be passed back/i;
 const REF_RETRY_NONRE_RE = /UNSUPPORTED_REASONING_EFFORT|INVALID_MODEL_REASONING|UNAUTHORIZED|AUTHENTICATION|HTTP 40[13]|api[_ -]?key|permission/i;
-const REF_RETRY_BLIND_RE = /MALFORMED_RESPONSE|\b(?:SERVER|TRANSPORT|TIMEOUT|STREAM_CLOSED):|HTTP 5\d\d|\btime(?:d)?\s*out\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network|fetch failed|other side closed|premature close|\bterminated\b|STREAM_IDLE|REF_DEADLINE/i; /* v4.4.0: 末尾 STREAM_IDLE|REF_DEADLINE 两项已被上方看门狗前置截胡(恒 none)——保留仅为兼容旧 host 产出的 err 文本, 不再可达 */
+const REF_RETRY_BLIND_RE = /MALFORMED_RESPONSE|INVALID_TOOL_ARGUMENTS|\b(?:SERVER|TRANSPORT|TIMEOUT|STREAM_CLOSED):|HTTP 5\d\d|\btime(?:d)?\s*out\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network|fetch failed|other side closed|premature close|\bterminated\b|STREAM_IDLE|REF_DEADLINE/i; /* v4.4.0: 末尾 STREAM_IDLE|REF_DEADLINE 两项已被上方看门狗前置截胡(恒 none)——保留仅为兼容旧 host 产出的 err 文本, 不再可达 */
 /* v4.4.0 用户裁定(2026-11-03「不要让有的模型因为产出太慢而被抛弃」): 本地看门狗判死(REF_DEADLINE/STREAM_IDLE)
  * = 本地定时器主动 abort, 非传输层瞬时故障——重发大概率再撞同一闸; 闸值放宽到 240s/600s 后再盲重试会把
  * 单路墙钟放大到 3×600s=30min(整轮被拖死)。故看门狗类归"不重试", 由 trace/账本 timeout 桶独立标记。
@@ -1236,7 +1236,7 @@ const REF_RETRY_WATCHDOG_RE = /\bSTREAM_IDLE\b|\bREF_DEADLINE\b/;
  * provider-neutral code(经 finish.failure.code 或 throw 的 e.code 到达)。适配层实测映射:
  * 5xx→SERVER, 429→RATE_LIMIT, 401/403→AUTH, 402/配额→QUOTA, 网络类→TRANSPORT/TIMEOUT(pi-ai),
  * 空完成→EMPTY_RESPONSE。正则只兜无码路径(host 自产 STREAM_IDLE/REF_DEADLINE、文本变体)。 */
-const REF_RETRY_BLIND_CODES = new Set(["SERVER", "MALFORMED_RESPONSE", "TRANSPORT", "TIMEOUT", "STREAM_CLOSED", "EMPTY_RESPONSE"]);
+const REF_RETRY_BLIND_CODES = new Set(["SERVER", "MALFORMED_RESPONSE", "INVALID_TOOL_ARGUMENTS", "TRANSPORT", "TIMEOUT", "STREAM_CLOSED", "EMPTY_RESPONSE"]); /* alpha.3: pi-ai 非法工具参数从 MALFORMED_RESPONSE 改为此码，默认策略与本层均盲重试 */
 const REF_RETRY_NONE_CODES = new Set(["AUTH", "QUOTA", "ACCOUNT_QUOTA", "INVALID_CREDENTIAL", "MISSING_CREDENTIAL", "INVALID_REQUEST", "INVALID_RESPONSE", "UNSUPPORTED_REASONING_EFFORT", "INVALID_MODEL_REASONING", "CONTEXT_WINDOW_EXCEEDED", "UNSUPPORTED_CONTENT", "INVALID_REPLAY_STATE", "NO_ADAPTER", "IMAGE_OFFLOAD_REQUIRED", "GUARD_DEGENERATED"]); /* v3.9.4 用户裁定(2026-11-02): 守卫退化与思考强度无关——码入无重试类, 不重发不降档, 检出即终态剔除 */
 function classifyRefErr(err, code) {
 	const s = String(err || "");
@@ -2680,7 +2680,18 @@ function apply(ctx) {
 			 * (新 fiber ctx)上, 外层闭包 ctx.connection === undefined → handler 抛 TypeError →
 			 * webServer 兜底 400 空 body; 故经 c.get("connection") 取, 勿写 ctx.connection。 */
 			const conn = c.get("connection");
+			/* ★ alpha.2 适配(2026-11-24, 换包后首启熔断根因): alpha.2 按 rc.2 条目
+			 * connection-page-peer **移除了 connection.requestRejection**, 认证下沉到宿主:
+			 * webServer.register 路由默认 auth:'required', handler 被调用前已过宿主 authorize()
+			 * (dsh-host-webserver :501/:594 admission.kind==='deny' ⇒ 401/503/forbidden)。
+			 * 原实现无条件调 conn.requestRejection ⇒ alpha.2 下每个 HTTP 请求抛
+			 * `TypeError: conn.requestRejection is not a function` ⇒ safe-mode 连续 5 次
+			 * boot-fail:l1 ⇒ 熔断 HALTED(03:50 实测)。
+			 * ⇒ 能力检测: rc.1 有 requestRejection 沿用原栅栏; alpha.2 无则交宿主
+			 *   (官方迁移指引第 2/3 条: 「受保护路由保持认证要求」+「移除重复认证调用」)。
+			 *   本端点不声明 auth:'anonymous' ⇒ 默认 required ⇒ 安全不降级。 */
 			const connGuard = (req, res) => {
+				if (typeof conn?.requestRejection !== "function") return false;
 				const refused = conn.requestRejection(req);
 				if (refused !== undefined) {
 					res.writeHead(refused, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -3065,7 +3076,7 @@ function apply(ctx) {
 							const questions = all.slice(offset, offset + limit).map((x, i) => ({ uid: String(x.uid || "q" + (offset + i)), prompt: x.prompt }));
 							if (!questions.length) return send({ ok: false, error: "题集为空(path=" + dp + ", offset=" + offset + ")" });
 							const arms = (Array.isArray(body.arms) && body.arms.length ? body.arms : [{ name: "G53全量MOA" }, { name: "default" }]).map((a) => (typeof a === "string" ? { name: a } : a));
-							const baseline = body.baseline && body.baseline.provider ? body.baseline : { provider: "zai-coding-cn", model: "glm-5.3", effort: "max" };
+							const baseline = body.baseline && body.baseline.provider ? body.baseline : { provider: "zai-coding-cn", model: "glm-5.4", effort: "max" };
 							const judges = (Array.isArray(body.judges) && body.judges.length ? body.judges : [{ provider: "kimi-coding", model: "k3.1-pro" }, { provider: "deepseek-official", model: "deepseek-v4-pro" }]).filter((j) => j && j.provider && j.model);
 							const runId = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14) + "-" + Math.random().toString(36).slice(2, 6);
 							const dir = join(EVAL_DIR, runId);

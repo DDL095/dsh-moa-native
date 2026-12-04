@@ -61,7 +61,7 @@ provider 页 `moa-native` 组 = **default + 每个配方一个条目**,选谁=�
 - **长尾代价与对策**(v4.4.0):refs 是 `Promise.all` 并行——**任一路卡住都会把整轮 fanout 拖到该路的 deadline**。deadline 抬到 600s 的代价就是"最坏等 10 分钟"(旧值 180s)。对策正是上面的逐槽覆盖:**只给重的定调路放宽, 轻的巡检路保持紧**, 例如
   ```jsonc
   "ref_overrides": {
-    "zai-coding-cn/glm-5.3@max": { "deadline_ms": 600000 },
+    "zai-coding-cn/glm-5.4@max": { "deadline_ms": 600000 },
     "kimi-coding/k3.1-pro@max":  { "deadline_ms": 600000 },
     "qwen-token-plan-anthropic/qwen3.8-flash@xhigh": { "deadline_ms": 180000 }
   }
@@ -140,7 +140,7 @@ cadence_tiered: {          // 外置独立键——切回旧档时此键原样�
 | **全局参数表** | `cadence_tiered.steering` | **定调拍阵容=重模型方向判断**(全局共享, 配方级 tiered 也引用它) | 空=回落 refs |
 | **全局参数表** | `cadence_tiered.patrol` | **巡检拍阵容=轻模型执行校订** | 空=沿用 refs(配方 refs 即巡检阵容) |
 
-即「重模型定调 + 轻模型巡查」= 在 **`cadence_tiered.steering` 放重模型**(`@max`/`@xhigh` 思考顶格, 如 `kimi-coding/k3.1-pro@max`、`zai-coding-cn/glm-5.3@max`)+ **巡检拍沿用 refs**(refs 配 flash 轻模型)。面板「节拍参数」区直接编辑这两行; 配方自己的 `refs` 不用动。
+即「重模型定调 + 轻模型巡查」= 在 **`cadence_tiered.steering` 放重模型**(`@max`/`@xhigh` 思考顶格, 如 `kimi-coding/k3.1-pro@max`、`zai-coding-cn/glm-5.4@max`)+ **巡检拍沿用 refs**(refs 配 flash 轻模型)。面板「节拍参数」区直接编辑这两行; 配方自己的 `refs` 不用动。
 
 **当前拍的可见性(v4.4.0)**:dock 横幅显示 `●定调` / `○巡检` / `·冻结` 徽标, 并显示聚合器模型名(`AGG: <model>`); 轨迹面板每轮列出拍位。编排词汇只在这两个宿主面可见, 不进 guidance 文本。
 
@@ -277,7 +277,7 @@ guidance = **机制段(自动, 永不可配)** + **纪律段(agg 注入, 三形�
 | `GET /moa-native/eval.json?run=<id>` | 查进度 + summary(胜率/长度/耗时/token) |
 | `GET /moa-native/eval.json` | 列历史 runs |
 
-- **arms** 缺省 `[{name:"G53全量MOA"},{name:"default"}]`(moa-native 配方; 也可给 `{provider, model, effort}` 直连第三方模型作对照); **baseline** 缺省 `zai-coding-cn/glm-5.3@max`; **judges** 缺省 `kimi-coding/k3.1-pro + deepseek-official/deepseek-v4-pro`(刻意避开 glm 系——A 路 agg 即 glm, 有自我偏好风险);
+- **arms** 缺省 `[{name:"G53全量MOA"},{name:"default"}]`(moa-native 配方; 也可给 `{provider, model, effort}` 直连第三方模型作对照); **baseline** 缺省 `zai-coding-cn/glm-5.4@max`; **judges** 缺省 `kimi-coding/k3.1-pro + deepseek-official/deepseek-v4-pro`(刻意避开 glm 系——A 路 agg 即 glm, 有自我偏好风险);
 - **裁判协议**: 每 (arm, judge) 位置互换判两遍(`[[A]]/[[B]]/[[tie]]`), 两序不一致→tie; 跨 judge 不一致→tie(保守合成); judge prompt 明示忽略长度差异;
 - **管线自检**: A 路调用前后查 traceRing, 无 fanout/cache 事件则该题记 `moaPipeline:false`(防 purpose 标记静默绕过拦截器);
 - **产物**: `~/.dsh/moa-native-eval/<run_id>/{meta.json, gen.jsonl, judge.jsonl, summary.json}` 逐事件 append, 可审计可复算;

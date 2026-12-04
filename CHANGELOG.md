@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.6.5 (2026-12-04)
+
+The host-compatibility release: gives a version number to the two DSH 0.2.3-alpha.2 / alpha.3 adaptations that shipped without one. No behaviour is new to this build — both fixes were already running in production; they were simply not in any published tarball.
+
+- **`connection.requestRejection` is now capability-detected** (the 2026-11-24 alpha.2 fix, previously unreleased). DSH removed the method in 0.2.2-rc.2 (`connection-page-peer` guide entry). v4.6.4 called it unconditionally, so **installing v4.6.4 on DSH 0.2.3-alpha.2 or alpha.3 raises a TypeError on every HTTP request → safe-mode five consecutive boot failures → HALTED**. The plugin now checks `typeof conn?.requestRejection === "function"` and defers to the host's own authorization when the method is absent. `engines.dsh` (`>=0.2.1-rc.3 <0.3.0-0`) already admitted those hosts, so the version gate let the broken combination through — a version gate does not cover runtime API surface.
+- **`INVALID_TOOL_ARGUMENTS` added to the reference blind-retry code table** (the 2026-11-30 alpha.3 fix, previously unreleased). pi-ai's invalid tool-argument failures now use this code, whose default host policy retries; reference routes treat it the same way instead of failing the route outright.
+- **Eval endpoint default baseline moved from `zai-coding-cn/glm-5.3@max` to `zai-coding-cn/glm-5.4@max`**. This is a default only — `POST /moa-native/eval.json` callers that pass an explicit `baseline` are unaffected. Unrelated to the host-compatibility work above; carried because the development tree had already moved.
+- Regression: `verify-v25.mjs` 59/59 with the alpha.3 retry-code addition.
+
 ## 4.6.4 (2026-11-19)
 
 The access-control release: every HTTP route registered via `webServer.register` now passes the DSH access check before dispatch. Found in the awesome-dsh-plugin catalog review (#16562, thanks @fkysly); v4.6.3 and earlier shipped the endpoints without the check and the catalog entry carried a security note — this release removes the need for that note.
