@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.7.0 (2026-12-04)
+
+The zero-information-gap release: F mode now mirrors the acting model's context **byte for byte**, and the host-compatibility fixes from 4.6.5 ship alongside it.
+
+> **npm note:** 4.6.5 was published to GitHub (tag + Release) but **skipped on npm**; npm goes straight from 4.6.4 to 4.7.0. Everything in the 4.6.5 section below is **included in 4.7.0** — in particular the `connection.requestRejection` capability detection, without which **4.6.4 cannot boot on DSH 0.2.3-alpha.2 or alpha.3** (every HTTP request raises a `TypeError`, safe-mode records five consecutive boot failures, and the host lands in HALTED).
+
+- **F mode no longer injects `REF_PERSONA` as a top-level `system`** (the headline fix). Since `GenerateOptions.system` is always `undefined` for loop-built requests, the previous `refOpts.system || REF_PERSONA` fallback made **both** modes fall back to the advisor persona — contradicting four design documents that place it on the R path only (`DESIGN-CONSOLE.md:286/448/471`, `THEORY-POSITION.md:88`) and the core claim that F mode gives refs **zero information gap** against the aggregator (`THEORY-POSITION.md:14/45`, `DESIGN-CONSOLE.md:446` "byte-identical", `assembly-flow.png` ② "system + tools + full history, passed through unchanged"). F mode now emits **no top-level `system` key at all**; the session's own system prompt reaches refs through the mirrored `messages[0]` system-role message, which adapters merge into the provider system slot (`dsh-llm-pi-ai:1294-1307`, `dsh-llm-deepseek:1846+1885`). R mode keeps `REF_PERSONA` — it discards system messages deliberately (`:855`, "refs 防污染") and needs the persona as a fallback. An explicit `refOpts.system` still wins, so existing callers are unaffected.
+- **What this unblocks**: the `__blank__` injection could not previously deliver its documented behaviour — "zero-instruction pure mirror, the ref continues as the main agent" (`THEORY-POSITION.md:109`, `DESIGN-CONSOLE.md:469`) — because the persona still framed every ref as an advisor. It now does.
+- **Known cost** (flagged in `DESIGN-CONSOLE.md:448`): with no persona, refs may narrate fictional execution. The aggregator side is covered by the `MECH_F` load-bearing sentence "nothing in them was actually executed" (pinned by `verify-v29` B18.2).
+- New regression suite `scripts/verify-fmirror-system.mjs` (12 assertions, F/R/explicit/reverse). The existing `verify-v25` fixture `REFOPTS = { system: "s", raw: true }` always took the explicit-system branch, so **the F-mode fallback had never been covered**.
+- Housekeeping: three version-pin assertions (`verify-v28` V8.1, `verify-v4312` R5, `verify-v453-profile` S5.6) had been left at 4.6.4 by the 4.6.5 bump; they now pin 4.7.0.
+
 ## 4.6.5 (2026-12-04)
 
 The host-compatibility release: gives a version number to the two DSH 0.2.3-alpha.2 / alpha.3 adaptations that shipped without one. No behaviour is new to this build — both fixes were already running in production; they were simply not in any published tarball.

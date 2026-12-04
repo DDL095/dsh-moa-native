@@ -1089,8 +1089,18 @@ async function callRef(llm, ref, refMsgs, signal, maxTokens, settleMs, refOpts) 
 		provider: ref.provider,
 		model: ref.model,
 		...(ref.effort ? { reasoningEffort: ref.effort } : {}),
-		/* M4: F 模式用主会话成品 system(全量镜像); R 模式用 REF_PERSONA(防污染) */
-		system: (refOpts && typeof refOpts.system === "string" && refOpts.system) ? refOpts.system : REF_PERSONA,
+		/* M4: F 模式 refs 与 agg 逐字节同构(零信息差) ⇒ 顶层 system 不落 REF_PERSONA:
+		 *     主会话 system 由镜像 messages[0] 的 system-role 消息承载, 经 adapter 合并进 provider system 槽
+		 *     (dsh-llm-pi-ai:1294-1307 / dsh-llm-deepseek:1846+1885); 顶层不传 ⇒ 出网 system = 主会话 system 原样。
+		 *     R 模式 system 消息已被 :855 主动丢弃(防污染) ⇒ 需 REF_PERSONA 补角色兜底。
+		 *     依据: DESIGN-CONSOLE.md:286/448/471「REF_PERSONA 只在 R 路径」+ THEORY-POSITION.md:14/45「零信息差」。
+		 *     判别键 refOpts.raw = F 模式标志(:2425 仅 F 置 raw:true; R 模式 refOpts=undefined)。
+		 *     已知代价(DESIGN-CONSOLE.md:448 预警): F 无人设后 refs 可能输出虚构执行叙事;
+		 *     agg 侧由 MECH_F 承重句「其中没有任何操作被真正执行」兜底(verify-v29 B18.2 锚定)。 */
+		...(refOpts && typeof refOpts.system === "string" && refOpts.system)
+			? { system: refOpts.system }
+			: (refOpts && refOpts.raw) ? {}
+			: { system: REF_PERSONA },
 		...(refOpts && Array.isArray(refOpts.tools) && refOpts.tools.length ? { tools: refOpts.tools } : {}),
 		messages: refMsgs,
 		...(maxTokens ? { maxTokens } : {}),
