@@ -1,5 +1,34 @@
 # Changelog
 
+## 4.7.1 (2026-12-04)
+
+The documentation release: no behaviour changes, no code changes. This build exists so the published package carries the production-verification results and three corrected documents that the 4.7.0 tarball — packed before the production run finished — does not contain.
+
+> **npm note:** npm goes from 4.6.4 straight to 4.7.1, skipping 4.6.5 (GitHub only) and 4.7.0 (GitHub only). The `files` field ships `docs/` and `CHANGELOG.md`, so shipping 4.7.0 to npm would publish the pre-verification documentation. Both skipped versions remain on GitHub unchanged.
+
+### Production verification of the 4.7.0 fix (DSH 0.2.3-alpha.3, 2026-12-04 21:17–21:47 Beijing)
+
+Six fan-out rounds on a live main session, 20 reference outputs, **all `status=done`, zero failures, zero timeouts** (2 refs via recipe `M31F+DSF=G53F`, then 4 refs via the default lineup). Measured against the same keyword audit applied to the pre-fix archive:
+
+| Check | 4.7.1 | Pre-fix baseline (refs still carried `REF_PERSONA`) |
+|---|---|---|
+| `REF_PERSONA` load-bearing sentences | **0 / 20** | 0 / 30 |
+| Fictional execution narration | **0 / 20** | **3 / 30** (one fabricated a full statistics table) |
+| Tool-intent trailer present | 14 / 20 | 26 / 30 |
+
+The two apparent "fictional execution" hits were negation and discussion, not narration — one ref wrote `我不虚构"已读取"` ("I do not fabricate 'already read'") and another described the risk in the abstract. Framework terms (MoA / advisor / guidance / 主会话) appear in the outputs, but every occurrence is the **test subject itself** or a quotation of mirrored history — which is what zero information gap means, not leakage: one ref correctly explained that in F mode "ref 不知道自己是参考者" ("the ref does not know it is a reference") while discussing `REF_PERSONA`.
+
+**This settles the one open risk of the 4.7.0 fix.** The fictional-narration risk that `DESIGN-CONSOLE.md:448` warns about was **already present in production F rounds while refs still carried the persona**, and 26 of 30 baseline outputs carried the persona yet narrated anyway. The persona's anti-fabrication role therefore never held in F mode, and removing it introduces no new debt.
+
+Two unrelated observations from the same archive, recorded for follow-up rather than fixed here: the aggregator returned `chars=0` on 2 of 6 rounds despite a 14.6 s and 17.7 s run, and the last two rounds took 233 s and 470 s end to end (one reference alone took 104 s).
+
+### Documentation corrections
+
+- **`docs/TEST-SOP.md` §1** listed "or dispatch a subagent whose prompt starts with `/moaF `" as a valid trigger. That was never the design, and on the current host it cannot work. Verification belongs in the main session.
+- **`docs/INTERFACES.md`** compatibility matrix: 4.6.5 marked GitHub-only, 4.7.0 row added with its alpha.3 measurements, and the v4.6.4 boot-failure warning now points at 4.7.1.
+- **`docs/PUBLISH-GUIDE.md`**: repository status advanced from `master=727f545 (v4.6.3)` to the current tag and Release.
+- Version pins follow the bump (`verify-v28` V8.1, `verify-v4312` R5, `verify-v453-profile` S5.6).
+
 ## 4.7.0 (2026-12-04)
 
 The zero-information-gap release: F mode now mirrors the acting model's context **byte for byte**, and the host-compatibility fixes from 4.6.5 ship alongside it.
@@ -8,8 +37,10 @@ The zero-information-gap release: F mode now mirrors the acting model's context 
 
 - **F mode no longer injects `REF_PERSONA` as a top-level `system`** (the headline fix). Since `GenerateOptions.system` is always `undefined` for loop-built requests, the previous `refOpts.system || REF_PERSONA` fallback made **both** modes fall back to the advisor persona — contradicting four design documents that place it on the R path only (`DESIGN-CONSOLE.md:286/448/471`, `THEORY-POSITION.md:88`) and the core claim that F mode gives refs **zero information gap** against the aggregator (`THEORY-POSITION.md:14/45`, `DESIGN-CONSOLE.md:446` "byte-identical", `assembly-flow.png` ② "system + tools + full history, passed through unchanged"). F mode now emits **no top-level `system` key at all**; the session's own system prompt reaches refs through the mirrored `messages[0]` system-role message, which adapters merge into the provider system slot (`dsh-llm-pi-ai:1294-1307`, `dsh-llm-deepseek:1846+1885`). R mode keeps `REF_PERSONA` — it discards system messages deliberately (`:855`, "refs 防污染") and needs the persona as a fallback. An explicit `refOpts.system` still wins, so existing callers are unaffected.
 - **What this unblocks**: the `__blank__` injection could not previously deliver its documented behaviour — "zero-instruction pure mirror, the ref continues as the main agent" (`THEORY-POSITION.md:109`, `DESIGN-CONSOLE.md:469`) — because the persona still framed every ref as an advisor. It now does.
-- **Known cost** (flagged in `DESIGN-CONSOLE.md:448`): with no persona, refs may narrate fictional execution. The aggregator side is covered by the `MECH_F` load-bearing sentence "nothing in them was actually executed" (pinned by `verify-v29` B18.2).
+- **Known cost** (flagged in `DESIGN-CONSOLE.md:448`): with no persona, refs may narrate fictional execution. The aggregator side is covered by the `MECH_F` load-bearing sentence "nothing in them was actually executed" (pinned by `verify-v29` B18.2). **Measured in 4.7.1 as a pre-existing risk, not one introduced here.**
 - New regression suite `scripts/verify-fmirror-system.mjs` (12 assertions, F/R/explicit/reverse). The existing `verify-v25` fixture `REFOPTS = { system: "s", raw: true }` always took the explicit-system branch, so **the F-mode fallback had never been covered**.
+- New regression suite `scripts/verify-adapter-system.mjs` (21 assertions) closes the layer the first suite could not reach. `verify-fmirror-system` proves `callRef` emits no top-level `system` key in F mode; this one proves what the **adapters** then put in the provider system slot for "no top-level system + `messages[0]` is a system-role message". It replicates both serialisers' semantics (`dsh-llm-pi-ai:1295 splitSystemPrompt`, `dsh-llm-deepseek:1760 serialize`) and pins their shape with source-anchored assertions. No network, no credentials. Result: F mode reaches the wire as **exactly the session's own system prompt** on both adapters, with zero `REF_PERSONA` residue and no duplicated system; R mode still resolves to `REF_PERSONA`; an explicit `refOpts.system` still merges as before. Running the pre-fix expression through the same harness yields `REF_PERSONA + "\n\n" + session system`, which **quantifies the information gap the fix removes**.
+- **Subagents cannot trigger MoA fan-out — by design, not by defect.** Two independent blocks, each sufficient: (1) agent-delivered messages carry an `Agent X sent a message: ` wrapper part, and `flattenText()` concatenates every text part before `MOA_PREFIX.exec(raw.trimStart())` requires `^\/moa`, so the prefix never matches (`host.mjs:531-539` + `:2139`); (2) even on a match, `gateBypass` consults only `sessionOriginOf(sessionId)` and `cfg.subagentPolicy` — **never the explicit slash** — so `subagent_policy: "passthrough"` routes straight to the aggregator with zero refs (`host.mjs:2355-2379`). The reason is semantic: fan-out presupposes a main-agent identity for refs to continue as; a subagent has no such identity.
 - Housekeeping: three version-pin assertions (`verify-v28` V8.1, `verify-v4312` R5, `verify-v453-profile` S5.6) had been left at 4.6.4 by the 4.6.5 bump; they now pin 4.7.0.
 
 ## 4.6.5 (2026-12-04)
