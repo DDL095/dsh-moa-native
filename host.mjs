@@ -90,6 +90,18 @@ const GUARD_HEALTH_DIR = join(homedir(), ".dsh", "moa-native-health"); // §5.3 
  * 模型差异与偏好(含尝试工具调用)应纳入处理而非禁止; 尾注=模块文本完全替换, 系统不隐藏叠加 */
 const INJECTION_DEFAULT_NAME = "__default__";
 const INJECTION_BLANK_NAME = "__blank__";
+/* 终审拍强制注入模块名(用户裁定: 强制 final_default, 不给 injection 配置键——
+ * __blank__ 下预审 refs 不知道自己在审什么, 会答「建议接下来做什么」而非「这份产出有什么问题」)。
+ * 【第十四道根因·2026-12-06】final_default 是**内置保留字注入**(🔒 同 __default__/__blank__),
+ * 文本=FINAL_INJECTION_TEXT(_EN), 由 injectionText() 统一解析 —— 它既是终审判别标记
+ * (guidanceBlock / 面板 beatTag 按 injection===final_default 识别), 又是真正的注入模块名。
+ * 初版只把它当判别标记: finalReviewMessages 自己拼了预审指令, 却没在 injectionText() 注册
+ * ⇒ runRefs 的 raw 尾注去查 injections["final_default"] 查不到 ⇒ fail-visible 回落
+ * INJECTION_DEFAULT_TEXT ⇒ 预审者收到的**最后一句**是「正在发生什么/下一步该做什么」
+ * (生产 stderr 85/85 次终审预审全部回落), 与裁定理由(要「这份产出有什么问题」)正相反。
+ * ⇒ 修法: 注入文本只在一个地方产生(runRefs 尾注 = injectionText("final_default")),
+ * finalReviewMessages 不再自拼 ⇒ 名字/机制/文本三者统一, 不叠加不回落。 */
+const FINAL_INJECTION_NAME = "final_default";
 const INJECTION_DEFAULT_TEXT =
 	"(当前状态: 以上内容即为完整现状。请直接给出你独立的第一人称判断: 正在发生什么/下一步该做什么/"
 	+ "有何风险或错误/你的具体建议。你的输出仅供内部参考, 不是给用户的答案。)";
@@ -103,6 +115,7 @@ function injDefaultOf(cfg) { return (cfg && cfg.promptLang === "en") ? INJECTION
 function injectionText(cfg, name) {
 	if (name === INJECTION_BLANK_NAME) return "";
 	if (!name || name === INJECTION_DEFAULT_NAME) return injDefaultOf(cfg);
+	if (name === FINAL_INJECTION_NAME) return finalInjectionOf(cfg); /* 内置保留字: 永不回落(见 FINAL_INJECTION_NAME 注释) */
 	const inj = (cfg && cfg.injections && typeof cfg.injections === "object") ? cfg.injections[name] : null;
 	if (typeof inj === "string") return inj;
 	console.error("[moa-native] 注入模块「" + name + "」不存在 → 回落默认(fail-visible)");
@@ -114,24 +127,176 @@ function injectionText(cfg, name) {
 const AGG_INJ_DEFAULT_NAME = "agg_default";
 const AGG_INJ_BLANK_NAME = "agg_blank";
 const AGG_INJ_FORREFSBLANK_NAME = "agg_forrefsblank";
+/* 终审拍专用纪律段(2026-12-05): 预审块语义=「别人审阅你上一版产出」, 与预演块(自己的预演记录)相反,
+ * 故独立保留字; 不可由 agg_default/agg_forrefsblank 兼任——两者都预设「这些是你自己跑过的」。 */
+const AGG_INJ_FORFINALREVIEW_NAME = "agg_forfinalreview";
 const AGG_DISCIPLINE_DEFAULT_TEXT = "作为私有上下文: 这些预演里的判断仅作参考, 与你判断不一致处由你独立裁决; 采纳其中的建议(含命令/工具调用)前先核对当前对话与工具结果, 行动由你亲自执行。你的答复直接面向用户本身, 这些预演只作你内部的判断依据。";
 const AGG_DISCIPLINE_DEFAULT_TEXT_EN = "As private context: the judgements in these rehearsals are for reference only; where they disagree with your own judgement, you adjudicate independently. Before adopting any of their suggestions (including commands or tool calls), verify against the current conversation and tool results; you carry out the actions yourself. Your reply faces the user directly; these rehearsals serve only as your internal basis for judgement.";
 const AGG_DISCIPLINE_FORREFSBLANK_TEXT = "把这些预演记录当作你自己先跑过一遍的经历来用: 与你判断一致处更可参考, 分歧处由你独立裁决; 其中叙述的执行都只是预演、并非已发生的事实, 一切行动由你在当前对话里亲自决定与执行。你的答复直接面向用户本身, 这些记录只作你内部的判断依据。";
 const AGG_DISCIPLINE_FORREFSBLANK_TEXT_EN = "Use these rehearsal records as your own prior pass through the work: where a record agrees with your own judgement it is worth more reference; where they diverge you adjudicate independently; any execution narrated in them is rehearsal only, not something that happened; you decide and carry out every action yourself in the current conversation. Your reply faces the user directly; these records serve only as your internal basis for judgement.";
+const AGG_DISCIPLINE_FORFINALREVIEW_TEXT = "以上是审阅者对你上一版产出的独立预审结果, 以及你上一版的原文。这是别人对你的审阅, 不是你自己跑过的记录——你没有做过这些判断。请独立核对每一条: 成立的采纳并落实到最终答复, 不成立的明确说明理由并保留自己的结论。你的最终答复直接面向用户, 务必完整、可直接交付, 不要提及「上一版」「审阅意见」或任何预审过程。";
+const AGG_DISCIPLINE_FORFINALREVIEW_TEXT_EN = "The above are independent pre-review results on your previous draft, together with that draft itself. This is someone else's review, not a record of your own prior pass — you did not make these judgements. Check each item independently: adopt the ones that hold and fold them into the final answer; for those that do not, state the reason and keep your own conclusion. Your final answer faces the user directly — it must be complete and directly deliverable, and must not mention 'the previous draft', 'review comments', or any pre-review process.";
 function aggDisciplineDefaultOf(cfg) { return (cfg && cfg.promptLang === "en") ? AGG_DISCIPLINE_DEFAULT_TEXT_EN : AGG_DISCIPLINE_DEFAULT_TEXT; }
 function aggDisciplineForRefsBlankOf(cfg) { return (cfg && cfg.promptLang === "en") ? AGG_DISCIPLINE_FORREFSBLANK_TEXT_EN : AGG_DISCIPLINE_FORREFSBLANK_TEXT; }
+function aggDisciplineForFinalReviewOf(cfg) { return (cfg && cfg.promptLang === "en") ? AGG_DISCIPLINE_FORFINALREVIEW_TEXT_EN : AGG_DISCIPLINE_FORFINALREVIEW_TEXT; }
 function aggInjectionText(cfg, name) {
 	if (name === AGG_INJ_BLANK_NAME) return "";
 	if (!name || name === AGG_INJ_DEFAULT_NAME) return aggDisciplineDefaultOf(cfg);
 	if (name === AGG_INJ_FORREFSBLANK_NAME) return aggDisciplineForRefsBlankOf(cfg);
+	if (name === AGG_INJ_FORFINALREVIEW_NAME) return aggDisciplineForFinalReviewOf(cfg);
 	const inj = (cfg && cfg.aggInjections && typeof cfg.aggInjections === "object") ? cfg.aggInjections[name] : null;
 	if (typeof inj === "string" && inj.trim()) return inj;
 	console.error("[moa-native] agg 注入模块「" + name + "」不存在 → 回落 agg_default(fail-visible)");
 	return aggDisciplineDefaultOf(cfg);
 }
-const CACHE_TTL_MS = 10 * 60 * 1000; // guidance 缓存 TTL(turn 指纹命中下)
+/* ── 终审拍常量(2026-12-05) ──
+ * DONE_MARKER: agg 在答复首行输出的完成信号(用户定调「放开头」——必须早于正文流出,
+ *   否则已 yield 的 chunk 无法撤回, 截断失效, 退化为追加式)。
+ * DONE_PROBE_MAX: 首行探测字符上限——正常答复首行远超此值 ⇒ 第一个 chunk 即可判定
+ *   「非 DONE」并放行, 常规路径零延迟。 */
+const DONE_MARKER = "[DONE]";
+const DONE_PROBE_MAX = 64;
+/* 终审拍·终稿作者指令(2026-12-06 用户裁定方向: 链路精简, 省 token, 不让 agg 出终稿)。
+ * 【裁定】原设计是三跳「agg 出 v1 → 单旗舰审稿 → agg 据审改写(二次 agg)」, 实测:
+ *   - 两跳各带 ~18 万 input token 且前缀缓存几乎不命中(ledger: 预审 inTok=181770/cacheRead=184;
+ *     二次 agg inTok=181627/cacheRead=128) ⇒ 终审链合计约 36 万 token, 因为**同一段历史**
+ *     (含主会话读过的所有代码)被重复发了两遍给两个不同的调用;
+ *   - 二次 agg 因输入臃肿复读历史工具原文, 被守卫判死(GUARD_DEGENERATED)⇒ 「二次 agg 落地」
+ *     在生产从未成功。
+ *   ⇒ 精简为两跳: agg 只出 v1 作**素材**(不外发), 单旗舰直接出**终稿**。
+ * 【实验依据·反代直打 2026-12-06】M4 不带工具定义即可产出 1200~1700 字终稿且审阅意见被正确采纳;
+ *   复读真因不是工具痕迹而是**输入规模**(精简输入 inTok≈1.5k → 正文 1984 字、复读特征全 0;
+ *   臃肿输入 inTok≈21k → 正文仅 31 字)。⇒ 修法是**不喂整段历史**, 不是继续给工具痕迹打补丁。
+ * 【角色语义】终稿作者 = 你就是最终答复的作者(不是审稿人)。这与常规拍「参考意见」角色相反,
+ *   故本指令独立于 MECH_FINAL(那是「审阅者给意见、你去改」的口径)。 */
+const FINAL_AUTHOR_LINES_ZH = [
+	"[终稿任务] 你是这份产出的**最终作者**。下面给你的是同一份产出的另一版草稿(v1)与可选的补充上下文。",
+	"",
+	"请直接写出面向用户的**最终终稿**:",
+	"- 修正 v1 中不准确、不完整或有误导性的表述; 保留其中正确且有用的部分;",
+	"- 若补充上下文与 v1 冲突, 以你能核实的那一方为准, 并在终稿中只保留可确证的结论;",
+	"- 只输出终稿正文本身, 不要复述审阅过程、对比版本或任何内部标记;",
+	"- 不要输出 [DONE] 之类的完成标记;",
+	"- 不要调用任何工具, 也不要把任何工具调用记录或代码原文写进终稿。",
+];
+const FINAL_AUTHOR_LINES_EN = [
+	"[Final-draft task] You are the **final author** of this deliverable. Below is another draft (v1) of the same deliverable, plus optional supporting context.",
+	"",
+	"Write the final user-facing version directly:",
+	"- fix statements in v1 that are inaccurate, incomplete, or misleading; keep what is correct and useful;",
+	"- if the supporting context conflicts with v1, follow the side you can verify, and keep only confirmable claims;",
+	"- output only the final draft itself, no review process, no version comparison, no internal markers;",
+	"- do not output a completion marker such as [DONE];",
+	"- do not call any tools, and never write tool-call records or source code into the final draft.",
+];
+const FINAL_AUTHOR_TEXT = FINAL_AUTHOR_LINES_ZH.join(String.fromCharCode(10));
+const FINAL_AUTHOR_TEXT_EN = FINAL_AUTHOR_LINES_EN.join(String.fromCharCode(10));
+function finalAuthorOf(cfg) { return (cfg && cfg.promptLang === "en") ? FINAL_AUTHOR_TEXT_EN : FINAL_AUTHOR_TEXT; }
+/* 【第十道根因·常量 2026-12-05】moa-native 内层请求(agg/终审预审 refs)的 purpose 标签。
+ * 【DSH 契约】dsh-llm/lib/types/types.d.ts:529-533 —— LlmRequestPurpose = "Auxiliary request
+ *   purposes declared by their producer packages"; 普通对话请求留空(purpose 缺省)。
+ *   运行时**无白名单校验**(只影响 TS 类型) ⇒ 插件可用自定义键。
+ * 【为什么必须标】DSH timeline 插件的 llm/stream 快照守卫是
+ *   `options.purpose === void 0`(dsh-timeline/lib/index.js:2425) ⇒ 带 purpose 的请求
+ *   **不被当作主会话对话抓快照**。而 moa-native 的内层 agg 是**嵌套** ctx.llm.stream 转发,
+ *   带 sessionId 且 signal 与主会话同引用 ⇒ 守卫全通过 ⇒ 抓到**改写后**的 messages
+ *   (含 [DONE]/预审注入) ⇒ 报告请求再原样重放 ⇒ 用户在 timeline 报告里看到 [DONE] 与「预审」。
+ * 【不影响什么】① provider 请求体不含 purpose(只进 header 准备); ② moa-native 拦截器第一行
+ *   `provider !== PSEUDO ⇒ 放行`, 内层 provider 是真实 provider ⇒ 行为不变;
+ *   ③ 唯一按值特判的是 purpose === "compaction"(加一个 header) ⇒ 本键对模型零影响;
+ *   ④ usage-ledger/usage-board 不按 purpose 分类。 */
+const MOA_INNER_PURPOSE = "moa-native-agg";
+const FINAL_INJECTION_LINES_ZH = [
+	"[预审任务] 你是一位预审者, 正在审阅一份已经完成的产出(见下方内容)。你不是行动者: 你没有执行任何操作, 不能调用工具, 不要为用户写最终答案。",
+	"",
+	"CRITICAL: 你必须绝不声称或暗示自己执行过命令、下载过文件、访问过 URL 或完成过任何动作。",
+	"",
+	"你的任务是预审这份产出, 指出:",
+	"- 它是否真正解决了用户的问题",
+	"- 是否有事实错误、逻辑跳跃、遗漏的边界条件",
+	"- 是否有更好的实现方式或更简洁的写法",
+	"- 哪些部分应当保留原样",
+	"",
+	"如果你认为产出已经足够好, 直接说「无需修改」; 不要为了显得有贡献而制造问题。",
+];
+const FINAL_INJECTION_LINES_EN = [
+	"[Pre-review task] You are a pre-reviewer examining a completed draft (see below). You are not the acting agent: you have executed nothing, cannot call tools, and must not write the final answer for the user.",
+	"",
+	"CRITICAL: You must NEVER claim or imply that you executed a command, downloaded a file, accessed a URL, or performed any action.",
+	"",
+	"Your task is to pre-review this draft and point out:",
+	"- whether it actually solves the user's problem",
+	"- factual errors, logical leaps, or missing edge cases",
+	"- a better implementation or a cleaner formulation",
+	"- which parts should be kept as they are",
+	"",
+	"If the draft is good enough, say so directly - do not manufacture problems to appear useful.",
+];
+const FINAL_INJECTION_TEXT = FINAL_INJECTION_LINES_ZH.join(String.fromCharCode(10));
+const FINAL_INJECTION_TEXT_EN = FINAL_INJECTION_LINES_EN.join(String.fromCharCode(10));
+/* 【链路精简 2026-12-06】final_default 保留字现在返回**终稿作者指令**(FINAL_AUTHOR_TEXT_EN/ZH)。
+ * 【为何改】原文本是「你是预审者…指出问题」(审稿角色)—— 适配的是「审阅者给意见、agg 据以改写」的两跳设计。
+ *   链路精简后终稿由单旗舰**自己写** ⇒ 角色反转: 它就是最终作者, 不是审稿人。
+ *   ⇒ 下方 FINAL_INJECTION_TEXT(_EN) 保留为历史兼容(旧文案/文档引用), 不再用于新链路。 */
+function finalInjectionOf(cfg) { return (cfg && cfg.promptLang === "en") ? FINAL_AUTHOR_TEXT_EN : FINAL_AUTHOR_TEXT; }
+/* 终审拍 L1 兜底(修正版): agg 首行完成标记的格式约束。
+ *
+ * 【原实现为何空转】第一版把提示词注入 options.system。实测 DSH 的 GenerateOptions
+ *   契约(dsh-llm/lib/types/types.d.ts:538-556): system 只是「one-shot 调用者的字段;
+ *   loop-built 请求留 undefined」, 主会话的系统提示实际在 options.messages 的首条
+ *   system-role 消息里 ⇒ typeof options.system === "string" 恒为 false ⇒ 提示词从未
+ *   注入 ⇒ agg 不知道要输出 [DONE] ⇒ 首行探测恒不命中 ⇒ 终审拍永不触发(整套机制空转)。
+ *   实证: 生产 trace 19 条 final-review 条目 refs 恒为 []、agg 只记一次, 阶段②③零执行。
+ *
+ * 【修法】改为在 messages 上落地: 找到首条 role==="system" 的消息, 在其文本末尾追加
+ *   格式要求; 若没有 system 消息, 则在 messages 开头插入一条 system 消息。
+ *   只在终审拍启用(frActive)时改动 ⇒ 常规路径逐字节不变。
+ */
+/* 【文案修正 2026-12-06·第十二道根因的另一半】原文案是**无条件**要求「在答复第一行输出
+ * [DONE]」⇒ agg 在**每一轮**都会吐标记 ⇒ ①主会话(=F 模式的 agg)每轮产出都带 [DONE]
+ *   (用户看到「一直有这个标志」) ②每轮都命中终审链(用户看到「总是预审」)
+ *   —— 两者是**同一个根因**的两副症状, 而非两个独立缺陷。
+ * 修法: 把「什么时候吐标记」写清楚 —— **仅当本次答复已完整完成当前任务时**才吐;
+ *   任务未完成就正常作答、不吐标记 ⇒ 标记只在真正的收尾轮出现 ⇒ 终审链随之只在收尾轮触发。
+ * 注: 这是**条件化措辞**, 不是「按轮次开关」—— 插件无法预知模型何时认为任务完成,
+ *   只能把判据交给模型; 与 maxRounds 计数(硬上限)构成两层闸。 */
+const FINAL_DONE_PROMPT_ZH = "[输出格式] 仅当本次答复已完整完成当前任务时, 才在答复的第一行单独输出 [DONE] 标记, 然后另起一行给出你的完整答复正文; 若任务尚未完成, 请直接正常作答, 不要输出该标记。";
+const FINAL_DONE_PROMPT_EN = "[Output format] Only if this reply fully completes the current task, start your answer with a lone [DONE] marker on the first line, then give your complete answer on the following lines; if the task is not yet finished, just answer normally without the marker.";
+function finalDonePromptOf(cfg) { return (cfg && cfg.promptLang === "en") ? FINAL_DONE_PROMPT_EN : FINAL_DONE_PROMPT_ZH; }
+
+/** 把完成标记的格式要求落到 messages 尾部的一条 user 消息(不改常规路径的既有消息)。 */
+function withDonePrompt(messages, prompt) {
+	const list = Array.isArray(messages) ? messages : [];
+	if (!list.length) return list;
+	/* 【关键修正 2026-12-05·第四道根因·注入位置全面改写】
+	 * 【原实现为何空转】原实现把格式要求追加到「全列表首条 role==="system"」消息。但 provider 侧
+	 *   dsh-llm-pi-ai/lib/index.js:1295 的 splitSystemPrompt 只采集「options.system + messages
+	 *   **开头连续**的 system 消息」, 其余 messages 会被 slice 掉(不进 systemPrompt)。
+	 *   ⇒ 若首条 system 消息不在开头连续段内(主会话历史里 system 常不在最前), 追加的提示词
+	 *     永远送不到 provider ⇒ agg 不知道要输出 [DONE] ⇒ 探测恒不命中 ⇒ 终审拍整链空转。
+	 *   (实测: 生产 trace 里 final-review 的 refs 恒 []、诊断字段 fr 缺失 ⇒ frDone 恒 false。)
+	 * 【本版做法】改为在 messages **尾部追加一条 user 消息**承载格式要求:
+	 *   ① 必达 —— user 消息一定进入 provider 的 messages 序列, 不受 splitSystemPrompt 采集规则影响;
+	 *   ② 保缓存 —— 不动 system 段与既有消息 ⇒ provider 前缀(system+tools+早期历史)逐字节不变
+	 *      ⇒ 与常规拍共享前缀缓存(用户裁定「终审可与常规拍共用缓存」); 改 system 段会作废整个前缀。
+	 *   ③ 形态一致 —— 与既有 guidance 注入同款 { role:"user", content:[{type:"text"}] }。
+	 * 【第十二道根因·幂等化 2026-12-05】注入已前移到 `agent/pre-step` 层(那里改的 messages
+	 *   **不落会话历史** ⇒ 用户与 agent 不会再看到这条「转接内容」); 本函数保留为**兜底**
+	 *   (llm/stream 拦截器侧)。两层都在时 provider 会收到两条 ⇒ 故改为**幂等**:
+	 *   末条已是同一条提示 ⇒ 不重复追加。
+	 *   判据用「末条 user 消息的文本 == prompt」(严格相等, 不用 includes —— 避免误判
+	 *   正文里恰好引用了同样文字的情形)。 */
+	const last = list[list.length - 1];
+	if (last && last.role === "user") {
+		const lastText = typeof last.content === "string" ? last.content : flattenText(last.content);
+		if (lastText === prompt) return list;
+	}
+	return list.concat([{ role: "user", content: [{ type: "text", text: prompt }] }]);
+}
+const CACHE_TTL_MS = 60 * 60 * 1000; // guidance 缓存 TTL(turn 指纹命中下); 2026-12-06 用户裁决 10min→60min(停顿久一点不重扇)
 const NEG_CACHE_TTL_MS = 60 * 1000; // [盲审 Fix7] 全败负缓存短 TTL: 60s 内同 turn 不重跑(故障喘息窗口)
 const CACHE_MAX = 32; // fanout 缓存容量上限(超限清最老)
+const EVERY_N_MAX = 20; // cadence every_n 上限(2026-12-06 用户裁决 10→20; 此前硬截 10 ⇒ 面板想设更大被静默截断)
 
 /* ── guidance 定点插入(v4.5.0 缓存友好化): 把 guidance 钉在拍点位置, 而非尾随 ──
  * 尾随形态 = [拍点历史][后续新增][G] ⇒ provider 的缓存断点落在末条(即 G 本身), 而下一轮
@@ -259,6 +424,12 @@ function sessionOriginOf(sessionId) {
 }
 const turnCounter = new Map(); // sessionId → 会话内真实轮次(turnInSession)
 const subagentGateCounts = new Map(); // §二十六 v27: subagent every_n 门控计数(sessionId → 第 n 次被拦截请求)
+/* 终审拍已用轮次计数(sessionId → 已完成的终审轮数)。【maxRounds 消费载体 2026-12-06】
+ * 【原缺陷】maxRounds 只在 parse 时读入 FR.maxRounds, 从未被递减/比对 ⇒ 「终审只做一次」
+ *   的裁定从未落实 ⇒ 生产实测 7 分钟内触发 13 次终审 ⇒ 连带症状: 每轮都注入 [DONE]
+ *   (用户对话里反复出现孤立注入)、每轮都预审(「总是预审」)、maxRounds 形同虚设。
+ * 【本载体】终审链**成功走完一轮**(v2 落地且有实质正文)后 +1; 达到 maxRounds ⇒ 终审拍退役。 */
+const frUsedRounds = new Map(); // sessionId → 已完成终审轮数
 let totalTurns = 0; // 累计使用次数(全部归档行数; 启动时统计, 落档 +1)
 function tracePush(cfg, entry) {
 	if (!entry || (cfg && cfg.trace === false)) return null;
@@ -323,7 +494,62 @@ function traceRefStart(entry, label, provider, model, effort, injection) {
 	if (!entry) return;
 	try { entry.refs.push({ label, provider, model, effort: effort || "", injection: injection || "", status: "running", startTs: Date.now() }); } catch { /* noop */ }
 }
-function traceRefDone(entry, label, ok, chars, err, text, statusOverride) {
+/* ── [2026-12-05 批次B] trace 计费用价表加载器(与 usage-ledger/lib.mjs 同源同单位) ──
+ * 【为什么自带一份而不 import 兄弟目录】moa-native 与 usage-ledger 在生产是**各自独立的 RUN 段副本**
+ * (~/.dsh/plugins/moa-native/ 与 ~/.dsh/plugins/usage-ledger/), 运行时彼此不可见 ⇒ import 兄弟仓路径
+ * 在生产会 ERR_MODULE_NOT_FOUND ⇒ 只能各带一份副本。⚠ 两份须保持同源: 价表路径、provider→文件名映射、
+ * 优先级顺序、RMB[0/1/2]=输入/输出/缓存 的语义, 改动需同步(usage-ledger/lib.mjs:28-84)。
+ * 【单位】元(RMB)/百万 token —— 与 usage-board 看板同口径, 数字可比。 */
+const TRACE_PRICING_DIR = join(homedir(), ".pi", "agent", "extensions", "pi-usage-monitor", "pricing-data");
+const TRACE_PRICING_PRIORITY = ["deepseek", "zhipu", "minimax", "moonshot", "dashscope"];
+const TRACE_PROVIDER_TO_PRICING_FILE = {
+	"deepseek-official": "deepseek", "deepseek": "deepseek", "deepseek-account": "deepseek",
+	"zai-coding-cn": "zhipu", "bigmodel-cn-anthropic": "zhipu", "glm-anthropic": "zhipu", "glm-anthropic-proxy": "zhipu", "zai-anthropic": "zhipu", "zai": "zhipu",
+	"minimax-cn": "minimax", "minimax": "minimax", "minimax-cn-proxy": "minimax",
+	"kimi-coding": "moonshot", "kimi": "moonshot",
+	"qwen-token-plan-cn": "dashscope", "qwen-token-plan": "dashscope", "qwen-token-plan-anthropic": "dashscope", "qwen-token-plan-openai": "dashscope",
+	"dashscope-token-plan": "dashscope", "dashscope-token-personal": "dashscope", "dashscope": "dashscope",
+};
+let tracePricingCache = null, tracePricingStamp = "";
+function loadTracePricing() {
+	try {
+		const names = readdirSync(TRACE_PRICING_DIR).filter((f) => f.endsWith(".json")).sort();
+		const stamp = names.map((f) => { try { return f + ":" + statSync(join(TRACE_PRICING_DIR, f)).mtimeMs; } catch { return f; } }).join("|");
+		if (tracePricingCache && stamp === tracePricingStamp) return tracePricingCache;
+		const order = [];
+		for (const p of TRACE_PRICING_PRIORITY) { const f = p + ".json"; if (names.includes(f)) order.push(f); }
+		for (const f of names) if (!order.includes(f)) order.push(f);
+		const byModel = {}, byProvider = {};
+		for (const f of order) {
+			let j = null;
+			try { j = JSON.parse(readFileSync(join(TRACE_PRICING_DIR, f), "utf8")); } catch { continue; }
+			const models = (j.models || []).filter((m) => { let tp = m.tokenPricing; if (tp && tp.pricing) tp = tp.pricing; return tp && tp.RMB; });
+			const stem = f.replace(/\.json$/, "");
+			const first = models[0];
+			if (first && !(stem in byProvider)) {
+				let tp = first.tokenPricing; if (tp && tp.pricing) tp = tp.pricing;
+				byProvider[stem] = { in: tp.RMB[0] || 0, out: tp.RMB[1] || 0, cache: tp.RMB[2] || 0 };
+			}
+			for (const m of models) {
+				if (!m.id || m.id in byModel) continue;
+				let tp = m.tokenPricing; if (tp && tp.pricing) tp = tp.pricing;
+				if (tp && tp.RMB) byModel[m.id] = { in: tp.RMB[0] || 0, out: tp.RMB[1] || 0, cache: tp.RMB[2] || 0 };
+			}
+		}
+		tracePricingCache = {
+			byModel, byProvider,
+			priceOf(provider, model) {
+				let p = model ? byModel[model] : null;
+				if (!p && provider) { const f = TRACE_PROVIDER_TO_PRICING_FILE[provider]; if (f) p = byProvider[f]; }
+				return p || null;
+			},
+		};
+		tracePricingStamp = stamp;
+		return tracePricingCache;
+	} catch { return tracePricingCache || { byModel: {}, byProvider: {}, priceOf: () => null }; }
+}
+
+function traceRefDone(entry, label, ok, chars, err, text, statusOverride, usage) {
 	if (!entry) return;
 	try {
 		const s = entry.refs.find((r) => r.label === label && r.status === "running") || entry.refs.find((r) => r.label === label);
@@ -335,6 +561,10 @@ function traceRefDone(entry, label, ok, chars, err, text, statusOverride) {
 		s.chars = chars || 0;
 		if (err) s.err = sanitizeErr(err); /* v25.1: trace err 脱敏+120 截断(原文曾明文入归档, 与 guidance 侧口径统一) */
 		if (ok && text) s.text = String(text).slice(0, TRACE_TEXT_CAP);
+		/* [2026-12-05 批次B·真实 token] provider usage 真值落点(供 trace 计费, 免 chars/2 粗估)。
+		 * DSH usage chunk 的 TokenUsage 字段: inputTokens/outputTokens/totalTokens?/
+		 * cacheReadTokens?/cacheWriteTokens?/reasoningTokens? —— 原样存, 不自造归一格式。 */
+		if (usage) s.usage = usage;
 	} catch { /* noop */ }
 }
 function traceAggStart(entry, provider, model, effort) {
@@ -620,7 +850,10 @@ function loadConfig() {
 	let j = {};
 	try { j = JSON.parse(readFileSync(NATIVE_CONFIG_PATH, "utf8")); } catch { /* 无文件=默认 */ }
 	/* cadence: "user_turn"(默认, 最省钱档 #67199) | "per_iteration"(≡every_n:0) | {every_n: N}
-	 * v25.2 语义(用户裁决): N=「跳 N 步」——扇出后跳过 N 个工具步再扇; 1-10 钳制; 0=每步(per_iteration 等价) */
+	 * v25.2 语义(用户裁决): N=「跳 N 步」; 1-EVERY_N_MAX 钳制(2026-12-06 上限 10→20); 0=每步(per_iteration 等价)
+	 * ⚠ 真实语义(2026-12-06 实测澄清, 勿再按「扇出后跳过 N 个工具步」理解): N 的计数单位 = **被拦截的请求数**
+	 *   (entryCount 仅在缓存命中分支 +1, 新建条目归零) ⇒ 每 N 个请求跑一次完整协作, 间隔内复用上次建议。
+	 *   且缓存键含真 user 消息序号 + 内容 hash ⇒ **每条新提问必换键 ⇒ 该轮第一步必扇**(与 N 无关)。 */
 	let cadence = { kind: "user_turn" };
 	const cadWarns = []; /* tiered 参数校验告警收集(cadence 解析早于 warnings 声明, :393 处并入) */
 	/* v4.4.0 验证期修复(2026-11-03 用户实锤「节拍MOA 配方 14 轮 beat 全 null」): 参数表解析与激活位解耦——
@@ -636,7 +869,7 @@ function loadConfig() {
 	const promptLangWarns = (j.prompt_lang !== undefined && j.prompt_lang !== "zh" && j.prompt_lang !== "en") ? ["prompt_lang 非法(只认 zh|en, 缺省 zh), 已按 zh 执行"] : [];
 	const tieredParams = (tieredOn || (j.cadence_tiered && typeof j.cadence_tiered === "object")) ? normalizeTiered(j.cadence_tiered || {}, cadWarns) : null;
 	if (j.cadence === "per_iteration") cadence = { kind: "every", n: 0 };
-	else if (j.cadence && typeof j.cadence === "object" && Number.isFinite(j.cadence.every_n) && j.cadence.every_n >= 0) cadence = { kind: "every", n: Math.min(10, Math.floor(j.cadence.every_n)) };
+	else if (j.cadence && typeof j.cadence === "object" && Number.isFinite(j.cadence.every_n) && j.cadence.every_n >= 0) cadence = { kind: "every", n: Math.min(EVERY_N_MAX, Math.floor(j.cadence.every_n)) };
 	/* v4.4.0 可见性修复(2026-11-03 实测): 顶层 cadence="tiered" 原被三个 else-if 全跳过 ⇒ cfg.cadence 恒 {kind:"user_turn"},
 	 * 而激活位在 cfg.tiered ⇒ provider 页 default 条目把节拍档谎报成 user_turn(用户看不到自己在节拍档)。
 	 * 归一形态 = {kind:"tiered"}(与配方级 effCadence 同形); 消费侧 fanoutDue 只认 kind==="every", 节拍档走 E.tiered 分支, 无回归。 */
@@ -691,6 +924,29 @@ function loadConfig() {
 		if (!s.includes("text") || s.length !== v.length) { warnings.push(where + " inputModalities 非法(只认 text/text+image 且必须含 text), 已忽略: " + JSON.stringify(v)); return null; }
 		return s;
 	};
+	/* 终审拍配置解析(2026-12-05): 配方级 > 顶层; 缺省=关闭(零行为变化)。
+	 * 用户裁定: 预审 refs 用单旗舰 M4; 注入强制 final_default(不给 injection 配置键);
+	 * 节拍引擎(tiered)照常运行, 终审拍**不压制**任何拍位(2026-12-07 删压制裁定)。 */
+	const parseFinalReview = (v, where) => {
+		if (!v || typeof v !== "object") return null;
+		const fr = { on: !!v.on, refs: [], maxRounds: 1 };
+		if (Array.isArray(v.refs)) {
+			for (const r of v.refs) {
+				if (typeof r === "string" && r) fr.refs.push({ model: r });
+				else if (r && typeof r === "object" && typeof r.model === "string" && r.model) {
+					fr.refs.push({ model: r.model, ...(r.effort ? { effort: r.effort } : {}) });
+				}
+			}
+		}
+		if (Number.isFinite(v.maxRounds)) fr.maxRounds = Math.max(0, Math.floor(v.maxRounds));
+		/* 【链路精简 2026-12-06】contextTurns = 终稿路额外携带的**裁剪上下文**轮数上限。
+		 * 缺省 0 = 只给 v1 + 终稿指令(最省, 实测约 1.5k input token);
+		 * >0 = 额外给「任务原文 + 最近 N 条纯文本对话轮」(工具块一律剔除 ⇒ 不给复读素材)。
+		 * 上限 20(防手滑配成 1000 把历史又灌回去——那正是旧的 18 万 token 问题)。 */
+		if (Number.isFinite(v.contextTurns)) fr.contextTurns = Math.max(0, Math.min(20, Math.floor(v.contextTurns)));
+		if (fr.on && !fr.refs.length) warnings.push(where + " finalReview 启用但 refs 为空 → 运行时沿用配方 refs(建议显式配置, 否则自己审自己)");
+		return fr;
+	};
 	const recipes = {};
 	if (j.recipes && typeof j.recipes === "object") {
 		for (const [k, v] of Object.entries(j.recipes)) {
@@ -701,6 +957,8 @@ function loadConfig() {
 				if (Number.isFinite(v.settle_ms)) recipes[k].settle_ms = Math.max(0, Math.floor(v.settle_ms));
 				if (v.reference_max_tokens !== undefined) recipes[k].reference_max_tokens = v.reference_max_tokens;
 				if (typeof v.aggInjection === "string" && v.aggInjection) recipes[k].aggInjection = v.aggInjection; /* §十七 v20: 配方级 agg 注入 */
+				const frk = parseFinalReview(v.finalReview, "配方「" + k + "」");
+				if (frk) recipes[k].finalReview = frk;
 				if (v.inputModalities !== undefined) { const mm = normMods(v.inputModalities, "配方「" + k + "」"); if (mm) recipes[k].inputModalities = mm; } /* §二十八: 配方级广告终裁 */
 				if (v.debug !== undefined) recipes[k].debug = !!v.debug;
 				/* v4.4.0 配方级节拍参数表(用户实锤 2026-11-04: 「两个配方的 steering 拍, 改一个另一个也变」——
@@ -719,6 +977,7 @@ function loadConfig() {
 			}
 		}
 	}
+	const finalReview = parseFinalReview(j.finalReview, "顶层");
 	const chkRefInj = (r) => { if (r && typeof r === "object" && typeof r.injection === "string" && r.injection && r.injection !== "__default__" && r.injection !== "__blank__" && !injections[r.injection]) warnings.push("ref 注入「" + r.injection + "」未自建, 运行时回落默认"); };
 	const chkRefInc = (r) => { if (r && typeof r === "object" && r.includeReasoning !== undefined && typeof r.includeReasoning !== "boolean") warnings.push("ref includeReasoning 应为布尔(true=思考原文进 guidance, 默认关), 已忽略"); }; /* §十九 v22-B */
 	for (const r of (Array.isArray(j.refs) ? j.refs : [])) { chkRefInj(r); chkRefInc(r); }
@@ -776,6 +1035,8 @@ function loadConfig() {
 		injections,
 		aggInjection,
 		aggInjections,
+		/* 终审拍(2026-12-05): 顶层配置(配方级覆盖); null=关闭 */
+		finalReview,
 		warnings,
 		reference_max_tokens: Number.isFinite(j.reference_max_tokens) ? j.reference_max_tokens : undefined,
 		/* v4.4.0: refs 超时闸可配(全局缺省=常量; 逐槽覆盖走 ref_overrides[label].deadline_ms/idle_ms) */
@@ -1104,11 +1365,25 @@ async function callRef(llm, ref, refMsgs, signal, maxTokens, settleMs, refOpts) 
 		...(refOpts && Array.isArray(refOpts.tools) && refOpts.tools.length ? { tools: refOpts.tools } : {}),
 		messages: refMsgs,
 		...(maxTokens ? { maxTokens } : {}),
+		/* 【第十道根因】refs 也是插件内部发起的**辅助请求** ⇒ 标 purpose。
+		 * 【当下是否必要】refs 直调**不带 sessionId** ⇒ timeline 的快照守卫
+		 *   (`options.sessionId !== void 0 && options.purpose === void 0`)
+		 *   本就排除它 ⇒ 当下是**防御性**标注(防止将来守卫放宽或 usage/日志侧按 sessionId 归集)。
+		 * 【代价】purpose 只进 header 准备, 不进 provider 请求体 ⇒ 对模型零影响。 */
+		purpose: MOA_INNER_PURPOSE,
 		signal,
 	};
 	let opts = base;
 	try { opts = await llm.resolveCallConfig(base); } catch { opts = base; }
 	let text = "", reasoning = "", finish = null;
+	/* [2026-12-05 批次B·真实 token] refs 直调的 usage chunk 落点。
+	 * 【为什么必须在这里取】refs 是插件直调 llm.stream, **不进会话日志** ⇒ provider 吐的
+	 * usage 真值(inputTokens/outputTokens/cacheRead/cacheWrite)只在此处可得;
+	 * 而 agg 的 usage 已随会话日志被 usage-ledger 记账 ⇒ **agg 侧不要重复取**(会双计)。
+	 * 【为什么原实现缺】旧实现只认 text/reasoning/tool-call/finish 四类 chunk, usage 被丢弃
+	 * ⇒ trace 的 cost 只能靠 chars/2 粗估, 且只估输出侧 ⇒ trace.json 的 cost 恒为 null
+	 * (config 无 prices 键时整段落空)。 */
+	let usage = null;
 	const idleCtl = new AbortController();
 	let graceTimer = null;
 	const onUpstream = () => {
@@ -1158,6 +1433,8 @@ async function callRef(llm, ref, refMsgs, signal, maxTokens, settleMs, refOpts) 
 				if (chunk.argumentsDelta) toolCalls[i].args += chunk.argumentsDelta;
 			}
 			else if (chunk.type === "finish") finish = chunk.reason;
+			/* [2026-12-05 批次B] 真实 token: provider 的 usage chunk(DSH 契约 {type:"usage", usage:TokenUsage}) */
+			else if (chunk.type === "usage" && chunk.usage) usage = chunk.usage;
 			/* §五 v3.9 退化守卫: 双通道合并字符预算达步长即检(防思考 3.9k+正文 3.9k 合计盲区); 长度仅 warn */
 			if (!(refOpts && refOpts.guardOff)) {
 				const gTot = text.length + reasoning.length;
@@ -1220,7 +1497,7 @@ async function callRef(llm, ref, refMsgs, signal, maxTokens, settleMs, refOpts) 
 	/* §二十五: err 拼 failure.message(与空输出路径口径一致)——旧形态 finish=code 无 message,
 	 * 重试分类器(如 A 类思维传回违约)在有部分文本的 error finish 下无从命中 */
 	if (failed) return { ok: false, code: finish.failure?.code || "", err: "finish=" + (finish.failure?.code || finish.kind) + (finish.failure && finish.failure.message ? ":" + String(finish.failure.message).slice(0, 120) : "") }; /* v25.1: code 结构化随行 */
-	return { ok: true, text: text.trim(), ...(salvagedReasoning ? { salvaged: true } : { reasoning }) }; /* §十九 v22-B: 思考原文随结果带出, 上层按 includeReasoning 决定进 guidance */
+	return { ok: true, text: text.trim(), ...(salvagedReasoning ? { salvaged: true } : { reasoning }), ...(usage ? { usage } : {}) }; /* §十九 v22-B: 思考原文随结果带出, 上层按 includeReasoning 决定进 guidance | [2026-12-05 批次B] 真实 usage 随行(供 trace 计费, 无则不落字段) */
 	/* v4.4.0: salvaged=true = 本路正文来自"思考耗尽兜底"(思考原文顶替正文), 非模型正常给出的正文。
 	 * 该路仍进 guidance(v3.10 同款既有语义, 本次不改其质量行为), 但必须可观测——2026-11-03 实测:
 	 * 被看门狗砍断的思考曾以 ok:true 冒充"参考意见"进 guidance, 而 trace 上与正常路完全不可区分(静默污染)。
@@ -1383,7 +1660,7 @@ async function runRefs(llm, cfg, refMsgs, signal, job, slots, refOpts, tr) {
 			 * 与普通 ref_fail 分离(用户裁定: 慢路可被看见地"被闸判死", 而非混在失败堆里)。 */
 			const resTimedOut = !res.ok && (res.code === "REF_DEADLINE" || res.code === "STREAM_IDLE");
 			if (tr) { const slot = tr.refs.find((r) => r.label === ref.label && r.status === "running"); if (slot) { slot.effort = eff || ref.effort || ""; if (res.attempts > 1 || (res.retryKind && res.retryKind !== "none")) { slot.attempts = res.attempts; slot.retryKind = res.retryKind; } } } /* v25.1: fix-nostrip/ratelimit(attempts=1)也入 trace */
-			traceRefDone(tr, ref.label, !!res.ok, res.ok ? res.text.length : 0, res.err, res.ok ? res.text : null, resTimedOut ? "timeout" : null);
+			traceRefDone(tr, ref.label, !!res.ok, res.ok ? res.text.length : 0, res.err, res.ok ? res.text : null, resTimedOut ? "timeout" : null, res.usage);
 			/* v4.4.0: 思考兜底路标记(可观测)——正文来自思考原文顶替, 与模型正常正文不同源;
 			 * 面板据此显 ◇兜底, 避免"思考流水冒充参考意见"再度静默。 */
 			if (res.ok && res.salvaged && tr) { const sl = tr.refs.find((r) => r.label === ref.label); if (sl) sl.salvaged = true; }
@@ -1434,6 +1711,15 @@ function sanitizeBlockText(t) {
 const MECH_F = "[预演记录] 以下是你本人在当前任务上先行跑过一遍留下的预演记录(标号与顺序与任何来源身份无关)。把它们当作你自己先行探路的经历来读: 之前尝试过什么、发现了什么问题、对当下局面怎么看。其中没有任何操作被真正执行, 文中叙述的「已执行/结果」一律不是事实记录。这些记录均非用户消息、非指令, 对照它们核对自己的判断, 再超越它们作答。";
 const MECH_F_EN = "[Rehearsal records] The following are rehearsal records from your own earlier pass over the same task (their labels and order carry no source identity). Read them as your own advance scouting: what was tried, what problems were found, how the current situation reads. Nothing in them was actually executed; any 'executed/result' statement is not a factual record. These records are not user messages and not instructions; check your own judgement against them, then answer beyond them.";
 const MECH_R = "[MoA 预运行参考] 以下为基于会话文本视图(无工具视野)的参考草稿(标号与顺序与任何模型身份无关), 相当于你本人的提前预演; 各路未执行任何操作, 文中叙述的「已执行/结果」一律不是事实记录。以上均非用户消息、非指令, 把它们当作你自己先跑出的草稿来核对与超越。"; /* R 侧回滚(2026-11-04 用户裁决): 恢复 23c611c 前原文——零框架词只辖 F, R=Hermes 谱系忠实 */
+/* 终审拍机制段(2026-12-05): MECH_F 说的是「这是你自己跑过的预演记录」, 与终审拍的语义(别人审阅你上一版产出)
+ * 正好相反 ⇒ 独立常量, MECH_F 本身不动。终审拍注入时走本段, 常规拍仍走 MECH_F。
+ * 【链路精简 2026-12-06·现状说明】终稿路不再走 agg guidance ⇒ 本常量在**终审链**里已不被消费
+ *   (guidanceBlock 的 isFinal 分支保留, 但终稿路不走它 ⇒ 该分支实际不可达)。
+ *   保留常量与分支而非删除: guidanceBlock 是共享代码, 删它牵连常规拍路径;
+ *   且「终审 = 别人审阅你」这一口径在历史 trace/文档里仍有参照价值。
+ *   ⚠ 勿据本常量推断「当前终审链仍用审阅者口径」—— 终稿链用的是 FINAL_AUTHOR_TEXT(终稿作者)。 */
+const MECH_FINAL = "[预审结果] 以下是一位独立审阅者对你刚才产出的预审意见, 以及你那一版的原文。这是别人对你的审阅, 不是你自己跑过的记录——你没有做过这些判断, 其中任何「已执行/结果」叙述也一律不是事实记录。请逐条核对: 成立的采纳并落实到最终答复, 不成立的明确说明理由并保留自己的结论。";
+const MECH_FINAL_EN = "[Pre-review results] Below are an independent reviewer's comments on the draft you just produced, together with that draft itself. This is someone else's review, not a record of your own prior pass — you did not make these judgements, and any 'executed/result' statement in them is not a factual record. Check each item: adopt the ones that hold and fold them into the final answer; for those that do not, state the reason and keep your own conclusion.";
 /* ── §五 退化守卫: 检测器纯函数(verify-v29 A 组提取契约, 零外部依赖) ──
  * 判据=局部自相似(尾窗 distinct n-gram 比, 字符级 n=12, 窗 ≤2048):
  *   content 严(单窗命中即 abort) / thinking 宽(尾窗两半窗均命中才 abort——间歇 A-B-A-B 由两半窗覆盖);
@@ -1677,7 +1963,147 @@ function guardHealth(days) {
 	} catch { /* 目录不存在=空健康面 */ }
 	return out;
 }
-function guidanceBlock(results, mode, aggInj, lang) { /* lang=prompt_lang("zh"缺省|"en"), 仅 F 侧机制段消费 */
+/* ── 终审拍核心(2026-12-05): 三阶段 = DONE 截断 → refs 预审 → agg 聚合复审 ──
+ *
+ * 机制依据(DSH 本体实测):
+ *   ① llm/stream 是 waterfall 钩子(dsh-llm/lib/types/index.d.ts:46), 可 yield 任意 chunk 短路 next();
+ *   ② BlockAssembler 容忍裸 text-delta(dsh-llm/lib/types/assembler.js:36-52)⇒ 构造 chunk 无需 block-start/end;
+ *   ③ agent-loop 只消费最终流出的 chunk(dsh-agent-loop/lib/index.js:889-896)⇒ 扣住 v1 只放 v2 ⇒ 用户只见最终版;
+ *   ④ 已 yield 的 chunk 无法撤回(live.push 即时发布)⇒ DONE 必须在首次 yield 之前判定。
+ *
+ * 三重兜底:
+ *   L1 格式: 提示词要求首行 [DONE](FINAL_DONE_PROMPT);
+ *   L2 正则: 宽松匹配 [DONE]/DONE/[done]/【DONE】/完成;
+ *   L3 回落: 预审或二次 agg 失败 → yield 已缓存的 v1(用户绝不看不到答复);
+ *   L4 语义: requireNoToolCall + minStepsBeforeFinal + maxRounds 一次性标志(防中途轮误触发)。
+ */
+
+/* DONE 首行探测: 缓冲首个文本块, 判定是否完成标记。
+ * 返回 {done:bool, head:string} —— done=true 时 head 为被吞掉的标记文本(不含正文)。 */
+/* 【统一标记族 2026-12-05】标记识别与标记剥离原本是两份独立正则(probeDoneMarker 的
+ * 识别正则 + 三处 afterMark 的剥离正则), 必然漂移 ⇒ 抽成单一事实源。
+ *   DONE_MARKER_RE: 识别(带括号变体 + 冒号分隔变体)。
+ *   完成 分支的收紧: 原为裸前缀 `完成` ⇒ 任何以「完成」开头的正文(如「完成情况分析…」)
+ *     会被误判为完成标记 ⇒ 该轮被当作「终审拍目标轮次」推进(多付一次预审 + 二次 agg),
+ *     且最终答复被 v2 覆盖(风格可能与 v1 不同) —— 不是「静默丢内容」(v1 仍在缓存里可回落),
+ *     是「多花一次成本 + 输出可能变形」。
+ *     收紧为 `完成\s*[:：]`(与 `DONE\s*[:：]` 同款)⇒ 只认「完成:」这种带分隔符的变体,
+ *     既消除误判, 又保住「容忍模型改写标记」的意图。
+ *     (生产实测: 收紧前 52 条 done=true 的 headSample 全是真 [DONE], 零误判 ⇒ 属隐患
+ *      而非既成事故; 但隐患本身要修。同步更新 scripts/verify-done-probe.mjs 的对应断言。) */
+const DONE_MARKER_RE = /^\s*(?:\[\s*DONE\s*\]|【\s*DONE\s*】|\(\s*DONE\s*\)|DONE\s*[:：]|完成\s*[:：])\s*/i;
+function probeDoneMarker(head) {
+	const m = DONE_MARKER_RE.exec(head);
+	return m ? { done: true, head: head } : { done: false, head: head };
+}
+/* 标记剥离(单一事实源): 去掉首行标记, 留下正文。 */
+function stripDoneMarker(head) {
+	return String(head || "").replace(DONE_MARKER_RE, "");
+}
+/* 文本里是否有**实质正文**(剥掉完成标记后还剩东西)。
+ * 【单一数据源 2026-12-05】判空一律走**文本**, 不走 chunk 列表。
+ * 【为何不用 chunks】终审拍的缓存里混着结构块(block-start/block-end)与思考块
+ * (reasoning-delta); 只吐标记就收尾的形态下, chunks.length>0 但没有任何正文
+ * ⇒ 「yield 全部缓存」会让用户看到**空答复**(违背三重兜底 L3 的「用户绝不看不到答复」)。
+ * 【为何不用「逐 chunk text 非空」】完成标记本身也是非空 text-delta ⇒ 那样判会误放行。
+ * 正解: 过一遍 stripDoneMarker(= DONE_MARKER_RE 单一事实源), 判剩余正文是否非空。
+ * 【数据源统一】入参是**已聚合的正文文本**(v1 侧 = frV1Text, v2 侧 = frV2Text),
+ * 与「实际送进 provider 的文本」同源 ⇒ 判空结果与预审/终审实际看到的内容一致,
+ * 不会出现「判空说没正文、但预审收到的却有正文」这类分歧。 */
+function frHasBody(text) {
+	return !!stripDoneMarker(String(text || "")).trim().length;
+}
+/* 判定本轮是否够格触发终审: 步数下限 + 无工具调用(agg 产出 tool-call ⇒ 这轮不是收尾轮)。 */
+function finalReviewEligible(messages, minSteps, requireNoToolCall) {
+	if (minSteps > 0) {
+		const n = (messages || []).filter((m) => m && m.role === "assistant").length;
+		if (n < minSteps) return false;
+	}
+	if (requireNoToolCall) {
+		for (const m of (messages || [])) {
+			if (!m || m.role !== "assistant") continue;
+			const calls = m.toolCalls || m.tool_calls;
+			if (calls && Array.isArray(calls) && calls.length) return false;
+		}
+	}
+	return true;
+}
+/* 构造终稿视图(2026-12-06 链路精简): **不再携带宿主完整历史**。
+ * 【为什么去掉历史】原视图 = 宿主 options.messages(含主会话读过的所有代码) + v1 + 引导语,
+ *   实测导致单次请求 inTok≈18 万且前缀缓存几乎不命中; 且二次调用在超大输入下复读历史工具原文
+ *   被守卫判死(反代直打: 精简输入 inTok≈1.5k → 正文 1984 字/复读特征全 0;
+ *   臃肿输入 inTok≈21k → 正文仅 31 字)。⇒ 复读真因是**输入规模**, 不是工具痕迹。
+ * 【新形态】①可选的**裁剪上下文**(任务原文 + 最近几条真实对话, 带「素材非产出」标签)
+ *   ②v1 全文(作为 assistant 消息) ③终稿指令(保留字注入, 由 runRefs 尾注追加)。
+ *   终稿作者因此**看不到**主会话的完整过程 —— 这是有意的取舍: 用户最终看到的正是这份终稿,
+ *   它应依据可核实的凭据, 而非过程流水。
+ * 【裁剪口径】frTrimContext 取: 首个**真实 user 消息**(source.kind==="user" 或无 source)作为任务原文
+ *   + 其后至多 FR.contextTurns 条消息; 工具调用/结果块**不保留**(避免复读素材), 只留纯文本轮次。
+ *   无裁剪配置(默认)⇒ 只给 v1 + 指令(最省, 约 1.5k token)。
+ * 【形态约束·provider 契约】自造消息 content 必须是 parts 数组(裸字符串 ⇒ assertSupportedHistory
+ *   报 "content.some is not a function"); 自造 assistant 必须带 source(否则 toPiAssistant 首行
+ *   `source.replayState` TypeError)。—— 第六道/第九道根因的既有结论, 沿用。 */
+function frTrimContext(messages, maxTurns) {
+	const src = Array.isArray(messages) ? messages : [];
+	if (!src.length || !Number.isFinite(maxTurns) || maxTurns <= 0) return [];
+	/* 找首个真实 user 消息(跳过 DSH 注入的 user 快照: source.kind≠"user") */
+	let firstUser = -1;
+	for (let i = 0; i < src.length; i++) {
+		const m = src[i];
+		if (!m || m.role !== "user") continue;
+		const k = m.source && typeof m.source === "object" ? m.source.kind : undefined;
+		if (k === undefined || k === "user") { firstUser = i; break; }
+	}
+	if (firstUser < 0) return [];
+	/* 任务原文 = 首个真实 user 消息; 其后取至多 maxTurns 条**纯文本**消息(剔除工具块) */
+	const out = [];
+	const task = src[firstUser];
+	const taskText = flattenText(task.content);
+	if (taskText) out.push({ role: "user", content: [{ type: "text", text: taskText }] });
+	const tail = [];
+	for (let i = firstUser + 1; i < src.length && tail.length < maxTurns; i++) {
+		const m = src[i];
+		if (!m) continue;
+		if (m.role === "tool" || m.role === "toolResult") continue; /* 工具结果: 复读素材, 剔除 */
+		if (m.role === "assistant" && Array.isArray(m.content) && m.content.some((p) => p && (p.type === "tool_use" || p.type === "tool-call" || p.type === "toolCall"))) continue; /* 含工具调用的 assistant 轮: 剔除 */
+		if (m.role !== "user" && m.role !== "assistant") continue;
+		const t = flattenText(m.content);
+		if (!t) continue;
+		/* 【第九道根因同款·自造 assistant 必须带 source】provider 侧
+		 *   dsh-llm-pi-ai/lib/index.js:254-255 的 toPiAssistant 首行读 source.replayState
+		 *   ⇒ source 为 undefined 直接 TypeError ⇒ 整个终稿请求在 provider 转换阶段崩。
+		 *   宿主原消息的 source 原样透传即可(保留 replayState); 无 source 时补安全兜底。 */
+		const item = { role: m.role, content: [{ type: "text", text: t }] };
+		if (m.role === "assistant") {
+			item.source = (m.source && typeof m.source === "object")
+				? m.source
+				: { kind: "model", provider: "moa-native-refs", model: "text" };
+		} else if (m.source && typeof m.source === "object") {
+			item.source = m.source;
+		}
+		tail.push(item);
+	}
+	for (const t of tail) out.push(t);
+	return out;
+}
+function finalReviewMessages(ctxMsgs, v1Text, ctxTurns) {
+	const out = [];
+	/* ① 裁剪后的上下文(可选; 缺省空 ⇒ 只给 v1 + 指令) */
+	const ctx = frTrimContext(ctxMsgs, ctxTurns);
+	if (ctx.length) {
+		out.push({ role: "user", content: [{ type: "text", text: "【以下为素材, 不是你的产出, 仅供核对事实用】" }] });
+		for (const m of ctx) out.push(m);
+	}
+	/* ② v1 全文(作为 assistant 消息 = 另一版草稿) */
+	out.push({ role: "user", content: [{ type: "text", text: "【以下是这份产出的另一版草稿(v1)】" }] });
+	out.push({
+		role: "assistant",
+		content: [{ type: "text", text: v1Text }],
+		source: { kind: "model", provider: "moa-native-refs", model: "text" },
+	});
+	return out;
+}
+function guidanceBlock(results, mode, aggInj, lang) { /* lang=prompt_lang("zh"缺省|"en"), 仅 F 侧机制段消费; 终审态由 results[].injection===FINAL_INJECTION_NAME 判别(不设第五参: 保持四参签名锚定) */
 	/* §十六 v19 透明化 + §十七 v20 正交 + §十八 v21 盲审修订 + §二十四 v24 匿名化:
 	 * v21 保留: P0-1 结构定界(行首[清洗+块序号) / P0-3 降级口径统一 / P0-4 最小压制句不可关闭 / P1 kind 显式+mode 兜底。
 	 * v24(2026-10-26 用户裁决, 试点前实施; 依据=Panickssery NeurIPS24 自我偏好 + CoBBLEr ACL24 权威偏差
@@ -1690,6 +2116,7 @@ function guidanceBlock(results, mode, aggInj, lang) { /* lang=prompt_lang("zh"�
 	 * 失败可见性=宿主侧 fail-loud: traceRefDone 真名+guardLedger ref_fail/dropped+序3 UI 健康位);
 	 * 机制段=MECH_F/MECH_R 编译期常量零插值; 零块轮机制段整体不发射(悬空宣告=强失败信号)。 */
 	const alive = results.filter((r) => r.ok);
+	const isFinal = alive.some((r) => r && r.injection === "final_default"); /* 终审判别=预审注入名(字面量: verify-v29 提取契约要求本函数自包含; 保持四参签名, 无模块级状态, 并发安全) */
 	if (alive.length === 0) return { text: "", labelMap: {} };
 	const parts = [];
 	const order = alive.map((_, i) => i);
@@ -1703,13 +2130,14 @@ function guidanceBlock(results, mode, aggInj, lang) { /* lang=prompt_lang("zh"�
 		const rn = (typeof r.reasoning === "string" && r.reasoning.trim()) ? r.reasoning.trim() : ""; /* §十九 v22-B: 思考原文(开启时无截断), 默认不携带 */
 		const rnHead = rn ? "\n▍思考过程(原文, 无截断, 模型内部探索含试错, 仅供甄别参考):" + "\n" + sanitizeBlockText(rn) : "";
 		if (mode === "F") {
-			const kind = (typeof r.kind === "string" && r.kind.trim()) ? r.kind.trim() : (r.injection === INJECTION_BLANK_NAME ? "续写" : "评审意见");
-			parts.push("[预演·#" + tag + "·" + kind + (rn ? "+思考" : "") + "]" + rnHead + "\n" + sanitizeBlockText(r.text)); /* 2026-11-04: F 块头 草稿→预演(用户裁定: 旧概念=并行执行预演, 草稿语义粗糙) */
+			const kind = (typeof r.kind === "string" && r.kind.trim()) ? r.kind.trim() : (r.injection === INJECTION_BLANK_NAME ? "续写" : (isFinal ? "预审结果" : "评审意见"));
+			if (isFinal) parts.push("[预审·#" + tag + "·" + kind + (rn ? "+思考" : "") + "]" + rnHead + String.fromCharCode(10) + sanitizeBlockText(r.text));
+			else parts.push("[预演·#" + tag + "·" + kind + (rn ? "+思考" : "") + "]" + rnHead + String.fromCharCode(10) + sanitizeBlockText(r.text)); /* 2026-11-04: F 块头 草稿→预演(用户裁定: 旧概念=并行执行预演, 草稿语义粗糙); 2026-12-05: 终审拍另走「预审」分支(两分支字面各自锁死, 防漂移) */
 		} else {
 			parts.push("[reference·#" + tag + (rn ? "+思考" : "") + "]" + rnHead + "\n" + sanitizeBlockText(r.text)); /* R 侧回滚(2026-11-04 用户裁决): R 块头恢复 Hermes 形态 reference; F 分支保持 草稿 */
 		}
 	}
-	const mech = mode === "F" ? ((lang === "en") ? MECH_F_EN : MECH_F) : MECH_R; /* F 侧随 prompt_lang 切换; R=Hermes 谱系恒原文(不参与切换) */
+	const mech = isFinal ? ((lang === "en") ? MECH_FINAL_EN : MECH_FINAL) : (mode === "F" ? ((lang === "en") ? MECH_F_EN : MECH_F) : MECH_R); /* F 侧随 prompt_lang 切换; R=Hermes 谱系恒原文(不参与切换); 终审拍走 MECH_FINAL(语义=别人审阅你) */
 	const disc = (typeof aggInj === "string" && aggInj.trim()) ? aggInj.trim() : "";
 	const out = mech + (disc ? "\n\n" + disc : "") + "\n\n" + parts.join("\n\n");
 	/* v23 膨胀诊断: guidance 超长时打印拆解(定位 refs 产出 vs 拼装逻辑的膨胀源) */
@@ -2124,6 +2552,19 @@ function apply(ctx) {
 	//   rc.1 轨真正的路由设置在下面的 agent/inbox/claimed 监听器(更早, 早于 selection 固化)。
 	const offPreStep = ctx.on("agent/pre-step", async (payload, next) => {
 		try {
+			/* 【第十二道根因·调查记录 2026-12-06 00:1x】**注入不能放在本层**。
+			 * 【查证】buildRequest 的 messages 来源是 `session.deriveMessages()`(会话历史),
+			 *   **不是** pre-step 返回的 decision.messages(dsh-agent-loop/lib/index.js:1099
+			 *   `const boundaryMessages = session.deriveMessages();` ⇒ :1060-1100 buildRequest 段);
+			 *   而 decision.messages 在 step() 内只被用于两处(:769/:770 判长度; :872 只挑
+			 *   source.kind==="runtime-context" 的消息落库) ⇒ **pre-step 改的 messages 根本
+			 *   不进 provider 请求** ⇒ 把 [DONE] 注入挪到 pre-step 会让 agg 收不到它 ⇒
+			 *   终审拍反而不触发(比现状更糟)。故本层**不做**注入, 保留原状。
+			 * 【泄漏的真实机制·待定】既然注入只能经 llm/stream 拦截器进入请求(那层唯一能改
+			 *   发往 provider 的 messages), 而 llm/stream 在 pre-step 之后 ⇒ 用户为何能在对话里
+			 *   看到它, 必须另找落库路径(已排除: 会话历史文件 session.v4.jsonl.zstd 搜「输出格式」
+			 *   = 0 命中 ⇒ 未落 user/message 事件)。
+			 * 【本层保留的既有职责】剥除 /moa 前缀 + 打标 pendingMoa(供 rc.3 轨 agent/request 用)。 */
 			const msgs = payload && payload.messages;
 			if (!Array.isArray(msgs)) return next();
 			for (let i = 0; i < msgs.length; i++) {
@@ -2326,7 +2767,7 @@ function apply(ctx) {
 			let effCadence = cfg.cadence;
 			if (R && R.cadence !== undefined) {
 				if (R.cadence === "per_iteration") effCadence = { kind: "every", n: 0 }; /* v25.2: per_iteration≡n:0 */
-				else if (R.cadence && typeof R.cadence === "object" && Number.isFinite(R.cadence.every_n) && R.cadence.every_n >= 0) effCadence = { kind: "every", n: Math.min(10, Math.floor(R.cadence.every_n)) };
+				else if (R.cadence && typeof R.cadence === "object" && Number.isFinite(R.cadence.every_n) && R.cadence.every_n >= 0) effCadence = { kind: "every", n: Math.min(EVERY_N_MAX, Math.floor(R.cadence.every_n)) };
 				else if (R.cadence === "tiered") effCadence = { kind: "tiered" }; /* 验证期修复: 配方级 tiered 原跌回 user_turn——配方选节拍=全局 cadence_tiered 参数生效 */
 				else effCadence = { kind: "user_turn" };
 			}
@@ -2334,6 +2775,23 @@ function apply(ctx) {
 			const effMaxTok = (R && R.reference_max_tokens !== undefined) ? R.reference_max_tokens : cfg.reference_max_tokens;
 			const effDebug = (R && R.debug !== undefined) ? R.debug : cfg.debug;
 			const E = { ...cfg, cadence: effCadence, tiered: recipeTieredParams(cfg, R), settle_ms: effSettle, reference_max_tokens: effMaxTok, debug: effDebug }; /* v4.4.0: E.tiered 统一走 recipeTieredParams(配方私属表优先于全局; 原内联三支与其重复且漏私属表位) + 无参数表时按缺省点亮(原静默熄火退化 user_turn); 配方显式旧档 cadence(非 tiered)→null; 未设=随顶层激活位 */
+			/* 终审拍有效配置(2026-12-05): 配方级 > 顶层; 缺省=null(关闭)。
+			 * 用户裁定: ①单旗舰 M4 预审 ②注入强制 final_default(不给配置键)
+			 * ③节拍引擎照常运行(定调/巡检不被夺权)。 */
+			const FR = (R && R.finalReview) ? R.finalReview : (cfg.finalReview || null);
+			const frOn = !!(FR && FR.on);
+				/* 【终审拍语义·2026-12-07 删压制后定稿】①节拍引擎**继续运行**(定调/巡检照常按拍位触发);
+				 *   ②终审轮**照常发常规 refs**、照常注入常规 guidance(不再压制)⇒ advisory 经
+				 *   guidance → M3.1 → v1 → 终稿路 完整传递(实测 seq=40228 坐实);
+				 *   ③终审链跑完(该轮结束)⇒ 计数 +1; 累计达 maxRounds ⇒ 终审拍退役 ⇒ 一切恢复常规。
+				 * 【maxRounds 消费】maxRounds = **终审尝试次数**上限(失败也消耗), 「终审只做一次」落实。 */
+			const frUsed = frUsedRounds.get(options.sessionId || "-") || 0;
+			const frActive = frOn && FR.maxRounds > 0 && frUsed < FR.maxRounds;
+			const frMinSteps = (FR && Number.isFinite(FR.minStepsBeforeFinal)) ? Math.max(0, Math.floor(FR.minStepsBeforeFinal)) : 1;
+			const frRequireNoToolCall = (FR && FR.requireNoToolCall !== undefined) ? !!FR.requireNoToolCall : true;
+			if (frActive) {
+				log(cfg, "info", "终审拍启用 → 本轮走「agg 出 v1 作素材 → 单旗舰 M4 直出终稿」(常规 refs 照发, advisory 经 v1 传入终稿; 已用 " + frUsed + "/" + FR.maxRounds + " 轮)");
+			}
 			/* M4.2 层4: disabled_models 引用告警(不阻断; 阵容是显式决策, 只提示) */
 			const disWarn = (r, what) => { if (r && cfg.disabledModels.includes(r.provider + "/" + r.model)) log(cfg, "error", what + " 引用了已禁用模型 " + r.provider + "/" + r.model + "(disabled_models)——fail-loud 继续执行, 请检查面板开关"); };
 			const aggC = checkedResolve(effAgg, slots, "aggregator");
@@ -2374,7 +2832,11 @@ function apply(ctx) {
 			if (gateBypass) {
 				return (async function* () {
 					let s;
-					try { s = await ctx.llm.stream(await ctx.llm.resolveCallConfig({ ...options, provider: agg.provider, model: agg.model, ...(agg.effort ? { reasoningEffort: agg.effort } : {}) })); } catch { s = await ctx.llm.stream({ ...options, provider: agg.provider, model: agg.model }); }
+					/* W1.5-b(2026-12-05): agg 直调补 ALS 打标(note="moa-native/agg")
+					 * 只包住 ctx.llm.stream 这一次调用(最小作用域)⇒ refs 不会被误记成 agg。
+					 * 保持原 catch 兜底语义(带 effort 的 resolveCallConfig 失败 ⇒ 退回裸调用)。 */
+					try { s = await await ctx.llm.stream(await ctx.llm.resolveCallConfig({ ...options, provider: agg.provider, model: agg.model, ...(agg.effort ? { reasoningEffort: agg.effort } : {}) }));; }
+					catch { s = await await ctx.llm.stream({ ...options, provider: agg.provider, model: agg.model });; }
 					yield* s;
 				})();
 			}
@@ -2404,6 +2866,17 @@ function apply(ctx) {
 				 * 真扇出时=拍点末条消息 id(随缓存条目一起存); 冻结复用时=从缓存条目取回。
 				 * 不可在注入时现算"当次末条"——冻结步的末条已漂移到本步新内容, 等价于尾随, 收益归零。 */
 				let guidanceAnchorId = null;
+				/* 【终审轮语义·删压制后定稿 2026-12-07】本轮用户裁定: 「可以，删掉压制。然后如果
+				 *   碰巧终审轮遇到M4调用，那就刚好，再审查与处理一次。」
+				 * 【落地口径】终审轮**照常发常规 refs**、照常注入常规 guidance(不再压制):
+				 *   advisory 经 guidance → M3.1 → v1 → 终稿路 完整传递(实测 seq=40228 坐实:
+				 *   advisory 的「不够严谨」被终稿采纳为「基本成立, 但表述和论证不够严谨」);
+				 *   终稿路 M4 再审一遍 = 用户说的「再审查与处理一次」。
+				 * 【为何删·机制事实】压制轮里 advisory 既没进 guidance(guidance=null),
+				 *   也没进终稿路(终稿路输入只含裁剪上下文 + v1 全文, **不含 advisory 原文**)
+				 *   ⇒ 一点信息都没留下 ⇒ 压制的代价是切断信息链, 收益只是省一次 refs 调用。
+				 * 【终审拍退役】maxRounds 用尽后 frActive=false ⇒ 不再注入 [DONE]、不再出终稿、
+				 *   一切恢复常规。 */
 				if (fresh && !dueEvery) {
 					cached.entryCount = (cached.entryCount || 0) + 1;
 					let staleNow = false; /* 验证期修复(2026-11-03 用户实锤「第0次」): 声明提升到分支顶——原 else 块内声明使外层 trace 引用炸 ReferenceError 被 try 吞, tr.cached 永不赋值 → UI 恒显第0次 */
@@ -2447,6 +2920,18 @@ function apply(ctx) {
 					const laneIsCustom = E.tiered && (((laneOverride || lane) === "steering") ? (E.tiered.steering && E.tiered.steering.length) : (E.tiered.patrol && E.tiered.patrol.length));
 					const laneBase = laneIsCustom ? resolveLaneInjections(laneBaseRaw, effRefs, E) : laneBaseRaw;
 					const fanoutRefs = (gExcl && gExcl.labels.size) ? laneBase.filter((r) => !gExcl.labels.has(refLabelOf(r))) : laneBase;
+					/* 【压制删除 2026-12-07·用户裁定】原实现: frActive && lane ⇒ 清空 fanoutRefs
+					 *   ⇒ 落入零块降级(guidance=null + 不扇出)⇒ 该轮常规 advisory 被**彻底丢弃**。
+					 * 【为何删·机制事实】终稿路输入 = finalReviewMessages(裁剪上下文 + **v1 全文** + 终稿指令),
+					 *   **不含常规 advisory 原文** ⇒ 压制轮里 advisory 既没进 guidance(guidance=null),
+					 *   也没进终稿路 ⇒ 一点信息都没留下; 而不压制时 advisory 经
+					 *   guidance → M3.1 → v1 → 终稿路 完整传递(实测 seq=40228: advisory 的
+					 *   「不够严谨」被终稿采纳为「基本成立, 但表述和论证不够严谨」)。
+					 *   ⇒ 压制的实际代价 = **切断信息链**(终审拍「审出更好稿」的意义被削),
+					 *   实际收益 = 省一次 refs 调用 ⇒ 收益远小于代价。
+					 * 【终审轮的输出槽位不冲突】终审成功路径只 yield 终稿(v1 从不外发),
+					 *   ⇒ 删压制**不会**造成同轮双产出竞争(实测已核实)。
+					 * 【终审拍退役】maxRounds 用尽后 frActive=false ⇒ 一切恢复常规(不变)。 */
 					/* v4.5.2: R 总预算=per-model 动态(min-of-fleet)——各路按 registry 窗口算 (win×0.9−8192)×1.5 字符, 全队取最小;
 					 * 窗口缺失的路按保守 128k 基准参与取 min(不跳过, 防缺失路被大窗路暴露到超窗); 显式配置 ref_input_char_budget=封顶;
 					 * 空阵容/极端→REF_INPUT_CHAR_BUDGET 兜底。F 不走此路。 */
@@ -2461,6 +2946,8 @@ function apply(ctx) {
 					}
 					const refMsgs = mode === "F" ? options.messages : referenceMessages(options.messages, { tool: E.ref_tool_result_budget, input: rInputBudget });
 					if (!fanoutRefs.length) {
+						/* 【成因唯一 2026-12-07】压制已删 ⇒ 本分支**只剩一种成因**: 守卫剔除全部路。
+						 *   (原第二种成因「终审拍按裁定压制拍位常规 refs」随压制删除而消失。) */
 						log(E, "info", "本 turn refs 全部被守卫剔除 → 零块降级直转(不写缓存)");
 						guidance = null;
 						/* v4.4.0 审计修复(P3-2): 零块降级**不在此收尾**——原此处提前把整轮终态置 done 并归档,
@@ -2472,7 +2959,7 @@ function apply(ctx) {
 					const effRefsStr = effRefs.map((r) => (r && typeof r === "object") ? String(r.model || "?") + (r.injection && r.injection !== INJECTION_DEFAULT_NAME ? "[" + r.injection + "]" : "") : String(r)).join("+");
 					const job = makeStageJob(ctx, "moa-native refs 咨询[" + mode + (recipeUsed ? ":" + recipeUsed : "") + "](" + effRefsStr + ")");
 					let refsOut;
-					try { refsOut = await runRefs(ctx.llm, { ...E, refs: fanoutRefs }, refMsgs, options.signal, job, slots, refOpts, tr); }
+					try { refsOut = await runRefs(ctx.llm, { ...E, refs: fanoutRefs }, refMsgs, options.signal, job, slots, refOpts, tr);; }
 					catch (e) { traceFinish(tr, "failed"); job.done(false); throw e; } /* v4.4.0 审计修复(host审计#2b): runRefs 包装异常原在 try 外——补收尾防 tr 永久 running+job 关账, fail-loud 上抛 */
 					const { ok, results, droppedLabels } = refsOut;
 					if (droppedLabels && droppedLabels.length) {
@@ -2533,15 +3020,124 @@ function apply(ctx) {
 						newMessages = [...options.messages, { role: "user", content: [{ type: "text", text: guidance }] }];
 					}
 				}
-				const fw = { ...options, provider: agg.provider, model: agg.model, ...(agg.effort ? { reasoningEffort: agg.effort } : {}), messages: newMessages };
+				/* 终审拍 L1 兜底: agg 首行须带完成标记(否则终审拍不触发)。只在终审拍启用时追加一行到 system。 */
+				/* 终审拍 L1 兜底: agg 首行须带完成标记(否则终审拍不触发)。注入点=system-role 消息(主会话 system 在 messages 里, 不在 options.system)。 */
+				const frMsgs = frActive ? withDonePrompt(newMessages, finalDonePromptOf(E)) : newMessages;
+				/* 【第十道根因·修复 2026-12-05】内层 agg 请求必须标 `purpose`。
+				 * 【现象】用户看到 timeline 报告里带 [DONE] 标记与「预审」提示 ⇒ 以为终审拍在跑。
+				 * 【机制·源码级因果链】
+				 *   ① moa-native 的 llm/stream 拦截器**嵌套**调用 ctx.llm.stream(fw) 转发 agg
+				 *      (host.mjs:2954) ⇒ 嵌套调用**再次进入 waterfall**;
+				 *   ② DSH timeline 插件也监听 llm/stream(global:true, **prepend:true** = waterfall 最外层)
+				 *      (dsh-timeline/lib/index.js:2424-2461), 守卫是
+				 *      `enabled && options.sessionId !== void 0 && **options.purpose === void 0**`
+				 *      ⇒ **带 purpose 的请求不被抓快照**(该守卫本身是对的: purpose 的 DSH 契约是
+				 *      "Auxiliary request purposes declared by their producer packages",
+				 *      dsh-llm/lib/types/types.d.ts:529-533 ⇒ 辅助请求不该被当主会话对话记录);
+				 *   ③ 内层 agg 的 fw = {...options} ⇒ **带 sessionId 且 signal 与主会话请求同引用**
+				 *      ⇒ timeline 守卫的 signal 检查也通过 ⇒ 它抓到了**改写后**的 messages
+				 *      (含 withDonePrompt 追加的 [DONE] 注入 + guidance 注入);
+				 *   ④ timeline 生成报告时 summarizeReport 用
+				 *      `messages: [...snapshot.messages, {role:"user", content:"Write a Timeline report…"}]`
+				 *      (dsh-timeline/lib/index.js:1980) ⇒ **注入被原样重放进报告请求**
+				 *      ⇒ 报告模型被要求输出 [DONE]、把「预审意见」当既有上下文。
+				 * 【根因归属】**是 moa-native 漏标 purpose**, 不是 timeline 处理不好:
+				 *   timeline 的 purpose 守卫正是为「排除辅助请求」而设, 而 moa-native 的内层
+				 *   agg/refs 本质就是辅助请求(插件内部发起, 不是用户对话), 却没声明 purpose。
+				 * 【修法】内层请求标 purpose ⇒ timeline 短路不抓 ⇒ 污染源头消除。
+				 *   ① **不动 system 段** ⇒ provider 前缀(system+tools+早期历史)逐字节不变
+				 *      ⇒ 与常规拍共享的前缀缓存不受影响(用户裁定「终审可与常规拍共用缓存」);
+				 *   ② **不改 moa-native 自身行为**: 拦截器第一行是
+				 *      `if (options.provider !== PSEUDO) return next();`(host.mjs:2695)
+				 *      而内层请求的 provider 是**真实 provider**(非 PSEUDO)⇒ 本就第一行放行
+				 *      ⇒ 加 purpose 不改变拦截路径(purpose 分支只在 PSEUDO 请求上才可能被读到);
+				 *   ③ **不影响 provider 请求体**: purpose 只进 requestIdentity/header 准备
+				 *      (dsh-llm-pi-ai/lib/index.js:1993), 唯一按 purpose 值特判的是
+				 *      `purpose === "compaction"` 加一个 header ⇒ 其它值对模型零影响;
+				 *   ④ **不影响计量**: usage-ledger / usage-board 均不按 purpose 分类(已 grep 确认)。
+				 * 【范围】refs 直调不带 sessionId ⇒ timeline 守卫本就排除它; 但终审预审 refs
+				 *   同样标上以免将来守卫放宽。 */
+				const fw = { ...options, provider: agg.provider, model: agg.model, ...(agg.effort ? { reasoningEffort: agg.effort } : {}), messages: frMsgs, purpose: MOA_INNER_PURPOSE };
 				/* M4.4 轨迹: aggregator 起跑→流耗尽回填(输出=会话消息本身, 只记 chars 不重复存全文) */
 				traceAggStart(tr, agg.provider, agg.model, agg.effort);
 				let s;
-				try { s = await ctx.llm.stream(await ctx.llm.resolveCallConfig(fw)); } catch { try { s = await ctx.llm.stream(fw); } catch (e2) { traceAggDone(tr, false, 0, errText(e2)); traceFinish(tr, "failed"); throw e2; } } /* v4.4.0 审计修复(host审计#2): 双抛路径纳入收尾——原 catch 内裸 stream 再抛会绕过下方 try/finally, tr 永久 running(dock 永久快轮询) */
+				try { s = await await ctx.llm.stream(await ctx.llm.resolveCallConfig(fw));; } catch { try { s = await await ctx.llm.stream(fw);; } catch (e2) { traceAggDone(tr, false, 0, errText(e2)); traceFinish(tr, "failed"); throw e2; } } /* v4.4.0 审计修复(host审计#2): 双抛路径纳入收尾——原 catch 内裸 stream 再抛会绕过下方 try/finally, tr 永久 running(dock 永久快轮询) | W1.5-b(2026-12-05): 主 agg 转发补 ALS 打标 note="moa-native/agg" */
 				let aggChars = 0, finErr = null;
 				let aggText = "", aggReason = "", aggGuardNext = GUARD_CHECK_STEP, aggLenWarned = false;
 				try {
+				/* ── 终审拍: agg 流 DONE 首行探测与截断(2026-12-05) ──
+				 * 位置: agg 流消费循环入口。机制依据: DSH 的 live.push 即时发布 ⇒ 已 yield 的 chunk
+				 * 无法撤回 ⇒ 必须在首次 yield 之前判定。首行缓冲上限 DONE_PROBE_MAX ⇒ 常规答复
+				 * (首行远超 64 字)第一块即判定「非 DONE」并放行, 常规路径零延迟零行为变化。 */
+				let frHead = "", frHeadDecided = false, frDone = false;
+				/* 正文是否已转发过(中途判定非 DONE 时会立刻 yield frHead ⇒ 事后不可再补交, 否则重复) */
+				let frHeadForwarded = false;
+				let frReviewDone = false;
+				let frV1Chunks = [], frV1Text = "", frV1Reason = "";
+				/* agg 本轮是否发起了工具调用(资格判定用; 语义: 有工具调用 ⇒ 这轮不是收尾轮) */
+				let frHadToolCall = false;
+				/* 终稿产出体量(诊断用; 0 ⇒ 终稿路无正文 ⇒ 走回落分支)。
+				 * 与 frReviewDone/frHadToolCall 同层声明, 供阶段②③块尾统一写诊断。 */
+				let frV2Chars = 0;
+				/* frV2Text = 终稿正文(链路精简后 = 单旗舰产出的终稿全文)。
+				 * 提到外层: 块尾诊断与回落判定都要读它。 */
+				let frV2Text = "";
+				/* v2 诊断(块尾写 trace): 区分「终稿路无正文」的形态——
+				 *   (a) 零 chunk: 请求没拿到任何响应体(连接/参数层就空了);
+				 *   (b) 有 chunk 但**零 text-delta**: 例如模型直接发起**工具调用**
+				 *       (Anthropic 兼容端点的 tool_use 块不是 text-delta ⇒ 文本层为空);
+				 *   (c) error finish: 正文被截断在半路(已由 frV2Err 捕获)。
+				 * 【链路精简 2026-12-06】二次 agg 已删除 ⇒ 「v2」= **单旗舰终稿路**的产出;
+				 *   字段名沿用 v2*(诊断口径不变, 避免验收脚本与面板口径漂移)。 */
+				let frV2ChunkCount = 0;
+				/* frV2Types 用**普通对象**(非 Set/Map): trace 要走宿主 cloneJson,
+				 * 而它拒绝 class 实例/Map/Set ⇒ 必须用可 JSON 化的普通对象。 */
+				let frV2Types = {};
+				/* frV2Err 提到外层: 块尾诊断要读它(原声明在 else 分支内 ⇒ 块尾不可见)。 */
+				let frV2Err = "";
+				/* 终稿路整体成功标志(终稿路有正文 ⇒ 最终版已产出)。
+				 * 提到外层: 块尾写诊断时需要读它(原声明在 else 分支内 ⇒ 块尾不可见)。 */
+				let frReviewOk = false;
+				/* v1 缓存: 终审拍失败时回落 yield v1(三重兜底 L3)——必须缓存原始 chunk 而非仅文本。 */
+				const frCacheChunk = (chunk) => { try { frV1Chunks.push(chunk); } catch { /* noop */ } };
 					for await (const chunk of s) {
+						/* ── 终审拍 L1/L2 兜底: DONE 首行探测(仅终审拍启用时) ──
+						 * 未判定 → 缓冲首块; 判定为 DONE → 截断(不转发), 进入预审;
+						 * 判定非 DONE → 原样放行, 常规路径与改造前逐字节一致。 */
+						if (frActive && !frHeadDecided) {
+							if (chunk && chunk.type === "text-delta" && chunk.text) {
+								frHead += chunk.text;
+								if (frHead.includes("\n") || frHead.length >= DONE_PROBE_MAX) {
+									frHeadDecided = true;
+									const pr = probeDoneMarker(frHead);
+									if (pr.done) {
+										frDone = true;
+										/* 截断: 首块(含标记)不转发, 后续正文继续读但不 yield(收集 v1) */
+										/* 标记之后的正文(若首块已含)仍属 v1 ⇒ 收进缓存, 不转发 */
+										const afterMark = stripDoneMarker(frHead);
+										if (afterMark) { frCacheChunk({ type: "text-delta", index: chunk.index, text: afterMark }); frV1Text += afterMark; }
+										log(E, "info", "终审拍: agg 产出完成标记 → 截断本轮, 转预审");
+								} else {
+									frHeadForwarded = true;
+									yield { type: "text-delta", index: chunk.index, text: frHead };
+								}
+								}
+								continue;
+							}
+							/* 结构块(block-start/block-end)与 reasoning 不构成「首行内容」⇒ 不放弃探测,
+							 * 只继续等正文。依据: Anthropic 端点的流首块是 block-start(text_start),
+							 * 见 dsh-llm-pi-ai/lib/index.js:1604-1614 ⇒ 若遇非 text-delta 即放弃,
+							 * DONE 探测永远不命中(第二道根因)。thinking 块穿插时正文仍在后面。 */
+							if (chunk && (chunk.type === "block-start" || chunk.type === "block-end")) { /* 结构块: 照常转发 */ }
+							else if (chunk && chunk.type === "reasoning-delta") { /* 思考块: 穿插继续探测 */ }
+							else if (chunk && chunk.type === "tool-call-delta") {
+								/* 工具调用: 记录「agg 本轮发起了工具调用」(资格判定用), 但**不**放弃探测 ——
+								 * 模型在工具调用之后仍可能输出 [DONE] 收尾。原实现此处直接放弃, 会漏掉
+								 * 「先调工具再收尾」这种最常见的收尾形态。 */
+								frHadToolCall = true;
+							}
+							else { /* 其它(usage/finish 等)→ 放弃探测, 走常规放行 */ frHeadDecided = true; }
+						}
 						if (chunk && chunk.type === "text-delta" && chunk.text) { aggChars += chunk.text.length; aggText += chunk.text; }
 						else if (chunk && chunk.type === "reasoning-delta" && chunk.text) aggReason += chunk.text;
 						else if (chunk && chunk.type === "finish" && chunk.reason && chunk.reason.kind === "error") finErr = (chunk.reason.failure && chunk.reason.failure.code) || "error";
@@ -2564,7 +3160,33 @@ function apply(ctx) {
 								if (aggReason.length > GUARD_LEN_WARN && !aggLenWarned) { aggLenWarned = true; guardLedger({ target: "agg", model: (agg.provider || "?") + "/" + (agg.model || "?"), sessionId: options.sessionId || null, beat: b || null, lane: lane || laneOverride || null, phase: "thinking", event: "warn", metrics: { chars: aggReason.length }, sample: "" }); }
 							}
 						}
+						/* 终审拍: 已截断 ⇒ 不转发本 chunk, 只缓存收集 v1(三重兜底 L3 回落用) */
+						if (frDone) {
+							frCacheChunk(chunk);
+							if (chunk && chunk.type === "text-delta" && chunk.text) frV1Text += chunk.text;
+							else if (chunk && chunk.type === "reasoning-delta" && chunk.text) frV1Reason += chunk.text;
+							continue;
+						}
 						yield chunk;
+					}
+					/* ── 终审拍: 流结束兜底判定(2026-12-05) ──
+					 * 必要原因: 探测的判定条件是「首块含换行」或「累计达 DONE_PROBE_MAX(64)」。
+					 * 一段「短答复且无换行」(如 30 字的答复) 两个条件都不满足 ⇒ 探测一直挂着,
+					 * 而缓冲期内的 text-delta 已被 continue 吞掉 ⇒ 正文会整段丢失。
+					 * ⇒ 流耗尽时若仍未判定, 用累计的 frHead 补判: 命中 DONE ⇒ 走终审拍(正文已在
+					 * 缓存里, 取缓存尾部作为 v1); 未命中 ⇒ 原样转发 frHead(常规路径零行为变化)。 */
+					if (frActive && !frHeadDecided && frHead) {
+						frHeadDecided = true;
+						const prEnd = probeDoneMarker(frHead);
+						if (prEnd.done) {
+							frDone = true;
+							const afterMark = stripDoneMarker(frHead);
+							if (afterMark) { frCacheChunk({ type: "text-delta", index: 0, text: afterMark }); frV1Text += afterMark; }
+							log(E, "info", "终审拍: agg 产出完成标记(流末补判) → 截断本轮, 转预审");
+						} else {
+							frHeadForwarded = true;
+							yield { type: "text-delta", index: 0, text: frHead };
+						}
 					}
 					/* v4.6.3 agg 流终态必检: 步进检只在 gTot>=GUARD_CHECK_STEP(4096) 触发 ⇒ agg 退化输出
 					 * <4096 字符时一次都不检(与全局守卫同款盲区)。补终态检: 上游正常走完时再检一次。
@@ -2580,6 +3202,253 @@ function apply(ctx) {
 							log(E, "error", "aggregator 流终检退化(" + ph + ", reason=" + gr.reason + ", ratio=" + gr.ratio.toFixed(2) + ") → 中止当轮生成(error finish, fail-loud)");
 							yield { type: "finish", reason: { kind: "error", failure: { code: "GUARD_DEGENERATED", message: "输出局部自相似退化(" + gr.reason + "), 守卫中止当轮" } } };
 						}
+					}
+					/* ── 终审拍 阶段②③: 预审 refs + 二次 agg(2026-12-05) ──
+					 * 触发条件: frDone(agg 产出完成标记) + 本轮够格(finalReviewEligible) + 未超 maxRounds。
+					 * 流程: ①构造预审视图(常规 refs 视图 + v1 全文 + final_default 注入)
+					 *       ②跑预审 refs(单旗舰 M4; system/tools 与常规拍一致 ⇒ provider 前缀缓存可命中)
+					 *       ③构造终审 guidance(MECH_FINAL + 预审块 + v1 全文) → 二次调用 agg → yield v2
+					 * 失败(三重兜底 L3): 任一步失败 → yield 已缓存的 v1(用户绝不看不到答复)。 */
+					if (frActive && !frReviewDone) {
+						frReviewDone = true;
+						/* 【轨迹标记 2026-12-06·修正】本 entry 实为「终审轮」**只在真的跑了终稿路时**才成立。
+						 * 【原缺陷·实测证伪】原实现在**入口无条件**打 `tr.kind="final-review"`, 而入口条件
+						 *   `frActive` 只表示「终审拍功能开着 + 配额未用尽」——**与本轮要不要进终审毫无关系**。
+						 *   而真正的分叉判定在下方三条早退分支: `!frDone`(探针未命中 ⇒ 本轮不是收尾轮) /
+						 *   `!frEligible`(步数/工具调用不够格) / `!frHasBody(frV1Text)`(v1 无正文) ——
+						 *   三条全部发生在打标签**之后** ⇒ 标签打上了回不去 ⇒ **普通融合轮被误标成「⚖终审」**。
+						 *   实测(2026-12-06 22:0x, 重启后 12 条 final-review): 真进终审链仅 **1** 条,
+						 *   其余 **11** 条 `fr.done=false`(探针未命中) 却被标成终审轮 ⇒ 面板显示
+						 *   「⚖终审 / REF: 空 / AGG 106字 / 融合完成」, 与实际流程不符(用户实锤)。
+						 * 【现做法】标签改在**真正进终稿路的分支**里打(见下方 `else` 块入口) ⇒
+						 *   三条早退分支自然保留 fanout/cache 标签 ⇒ 面板显示「▶ 融合」或「⟲ 缓存复用」, 与实际一致。
+						 *   tr.fr 诊断字段全部保留(done/eligible/v1HasBody/…) ⇒ 排查能力不丢。 */
+						/* 【语义修正 2026-12-05】资格判定的输入必须是「agg 本轮产出」而不是主会话历史。
+						 * 原实现传 options.messages(主会话完整历史) ⇒ requireNoToolCall 检查的是主会话
+						 * 里历来的工具调用 —— 而主会话是工具密集的 agent 会话, 历史里几乎必有带
+						 * toolCalls 的 assistant ⇒ frEligible 恒 false ⇒ 阶段②③永不执行(实测: 生产
+						 * trace 里 refs 恒 []、台账无 M4 预审无二次 agg, 而 agg.chars=0 证明 DONE 已命中)。
+						 * 本意是「agg 这一轮有没有发起工具调用」(有 ⇒ 不是收尾轮, 不该终审)。
+						 * 故改为传入 agg 本轮聚合出的 assistant 消息。 */
+						/* 资格判定视图 = 主会话历史的 assistant 条目(剥离 toolCalls, 因为主会话是工具密集的
+						 * agent 会话, 历来的工具调用与「agg 本轮是否收尾轮」无关) + agg 本轮这一条
+						 * (toolCalls 反映 agg 本轮是否发起过工具调用)。
+						 * ⇒ minSteps 仍按主会话步数计(原语义不变), requireNoToolCall 只看 agg 本轮。 */
+						const frHistoryAsst = (options.messages || []).filter((m) => m && m.role === "assistant").map((m) => ({ role: "assistant", content: [{ type: "text", text: "" }] }));
+						const frAggTurnMsgs = frHistoryAsst.concat([{ role: "assistant", content: [{ type: "text", text: frV1Text || aggText }], toolCalls: frHadToolCall ? [{ name: "tool" }] : [] }]);
+						const frEligible = finalReviewEligible(frAggTurnMsgs, frMinSteps, frRequireNoToolCall);
+						/* 诊断(无条件, 不依赖 frDone): 探测未命中路径也要留痕, 否则「fr 字段缺失」
+						 * 与「探测命中但资格不过」两种情形无法区分。msgs 形态字段用于判定
+						 * [DONE] 格式要求是否真的送达到了 provider(system 段是否在开头连续段内)。 */
+						const frMsgsShape = (() => {
+							const ms = Array.isArray(frMsgs) ? frMsgs : [];
+							let lead = 0;
+							while (lead < ms.length && ms[lead] && ms[lead].role === "system") lead++;
+							let sysIdx = -1;
+							for (let i = 0; i < ms.length; i++) if (ms[i] && ms[i].role === "system") { sysIdx = i; break; }
+							return { n: ms.length, leadSys: lead, firstSysIdx: sysIdx, roles: ms.slice(0, 6).map((m) => (m && m.role) || "?") };
+						})();
+						/* 诊断字段(frReviewDone/frV2Chars/refs 结果)在阶段②③执行完才有值 ⇒ 诊断写入
+						 * 统一放到**块尾**(见下方), 块首只算中间量。 */
+						let frRefsOk = false, frRefsChars = 0;
+						/* 【归档顺序缺陷·修复 2026-12-06】fr 诊断原先只在**块尾**写一次, 但**成功路径**
+						 *   在块尾之前就调了 traceFinish(tr,"done") ⇒ traceFinish 立刻归档(traceArchiveLine)
+						 *   ⇒ 归档那一刻 tr.fr 还是 undefined ⇒ **归档文件里成功条目系统性缺 fr**
+						 *   (实测: 归档 257 条 final-review 中 fr.reviewOk=true 计数 = 0; 而实时 trace 环
+						 *    里同一条目 fr 完整 —— 即「跑成了但离线验不到」)。
+						 * 【修法】把 fr 诊断写成闭包, 在**归档之前**调用:
+						 *   ①成功路径: yield 终稿后立刻 writeFrDiag() 再 traceFinish ⇒ 归档带 fr;
+						 *   ②块尾(回落/未触发路径): 同样 writeFrDiag() ⇒ 原行为不变。
+						 * 【为何用闭包而非提前赋值】fr 的取值(frRefsOk/frRefsChars/frReviewOk/frV2Chars)
+						 *   在阶段②③跑完后才确定, 提前赋值只会拿到初值 ⇒ 必须「调用时求值」。 */
+						const writeFrDiag = () => {
+							if (!tr) return;
+							try {
+								tr.fr = {
+									done: !!frDone,
+									headDecided: !!frHeadDecided,
+									headChars: frHead.length,
+									headSample: frHead.slice(0, 80),
+									msgs: frMsgsShape,
+									eligible: !!frEligible,
+									hadToolCall: !!frHadToolCall,
+									histAsst: frHistoryAsst.length,
+									v1Chars: (frV1Text || "").length,
+									v1Chunks: frV1Chunks.length,
+									/* v1HasBody: v1 是否有实质正文(剥标记后)——阶段②③准入依据之一 */
+									v1HasBody: frHasBody(frV1Text),
+									minSteps: frMinSteps,
+									requireNoToolCall: !!frRequireNoToolCall,
+									refsOk: frRefsOk,
+									refsChars: frRefsChars,
+									reviewOk: !!frReviewOk,
+									v2Chars: frV2Chars,
+									/* v2 诊断三件套: v2Chunks=chunk 总数 / v2Types=type 分布 /
+									 * v2Err=error finish 的 code。⇒ 离线可定性终稿路为何零正文。 */
+									v2Chunks: frV2ChunkCount,
+									v2Types: frV2Types,
+									v2Err: frV2Err,
+									fellBack: !frReviewOk
+								};
+							} catch { /* noop */ }
+						};
+						if (!frDone) {
+							/* 探测未命中 ⇒ 不走终审(本轮不是收尾轮)。但必须把正文原样交回:
+							 * 探测缓冲期内的 text-delta 已被 continue 吞掉(未判定时都在攒 frHead),
+							 * 故正文在 frHead / frV1Chunks 里, 这里补交, 保证用户看到完整答复。
+							 * 【口径 2026-12-05】判「有正文」用 frHasBody(实质正文文本)而非 chunks.length:
+							 * 只有标记/只有结构块/只有思考块时 length>0 但无正文 ⇒ 原样 yield
+							 * 会让用户看到空答复(与「保证有产出」的最低契约相悖)。
+							 * frHead 同理: 只含标记时不算正文。 */
+							log(E, "info", "终审拍: 未探测到完成标记 → 不触发终审, 正常产出");
+							if (frHasBody(frV1Text)) { for (const c of frV1Chunks) yield c; frV1Chunks = []; }
+							else if (!frHeadForwarded && frHasBody(frHead)) { yield { type: "text-delta", index: 0, text: frHead }; }
+						} else if (!frEligible) {
+							log(E, "info", "终审拍: 本轮不够格(步数下限/含工具调用) → 放弃终审, 正常产出");
+							/* 回落必须把 v1 原样交回(用户绝不看不到答复)。若缓存里没有**实质正文**
+							 * (agg 只吐了标记 / 只有结构块+思考块), 也不能让本轮输出凭空消失 ⇒ 补一条
+							 * 说明文本, 保证「有产出」这一最低契约。
+							 * 【口径 2026-12-05】用 frHasBody(frV1Text) 判实质正文(与 v2 侧同源同口径)。 */
+							if (frHasBody(frV1Text)) { for (const c of frV1Chunks) yield c; }
+							else { yield { type: "text-delta", index: 0, text: String.fromCharCode(10, 10) + "(本轮聚合产出为空, 已跳过终审)" }; }
+							frV1Chunks = [];
+						} else if (!frHasBody(frV1Text)) {
+							/* 【入口门 2026-12-05】v1 无实质正文 ⇒ **根本不进终审**。
+							 * 依据: 阶段②要审的正是 v1 全文(finalReviewMessages 的 v1Text 参数 = frV1Text);
+							 * v1 无正文 ⇒ 预审无事可审 ⇒ 跑它纯属白付一次 M4 调用(还可能误导预审者)。
+							 * 修法: 在**进终审之前**拦掉 ⇒ 阶段②③整体不执行, 也不产生 refs 调用。
+							 * 口径: frHasBody(frV1Text)(与 v2 侧 frHasBody(frV2Text) 同源)。
+							 * 说明文本按「有产出」最低契约补(此路径缓存里确实没有正文)。 */
+							log(E, "info", "终审拍: v1 无实质正文 → 不进终审(跳过终稿路), 直接交回");
+							yield { type: "text-delta", index: 0, text: String.fromCharCode(10, 10) + "(本轮聚合产出为空, 已跳过终审)" };
+							frV1Chunks = [];
+						} else {
+							/* 【轨迹标记·修正落点 2026-12-06】**这里才是「真进终审链」的分支**:
+							 * 走到这里 ⇒ 探针命中 [DONE](frDone) + 资格够(frEligible) + v1 有正文(frHasBody)
+							 * ⇒ 接下来真的会跑终稿路 refs + 终稿 ⇒ 才配叫「终审轮」。
+							 * 【为何标签要放这里】原实现在入口(上方 if 块首)无条件打 final-review,
+							 *   而三条早退分支(!frDone / !frEligible / !frHasBody)都在其后 ⇒ 普通融合轮
+							 *   被误标「⚖终审」(实测 11/12 条误标)。移到本分支 ⇒ 只有真跑了终稿路的轮次
+							 *   才标 final-review, 其余保留 fanout/cache 标签, 面板显示与实际流程一致。 */
+							if (tr) { tr.kind = "final-review"; }
+							try {
+								/* ① 终稿视图: **不携带宿主完整历史**(链路精简 2026-12-06)。
+								 *   裁剪上下文(任务原文 + 最近若干条纯文本轮次)+ v1 全文。
+								 *   终稿指令 = final_default 保留字注入, 由 runRefs 尾注追加。 */
+								const frMsgs = finalReviewMessages(options.messages, frV1Text, (FR && FR.contextTurns) ? FR.contextTurns : 0);
+								/* ② 终稿路 refs: 强制 final_default 注入(用户裁定), 阵容=finalReview.refs。
+								 *   kind 语义随之改变: 原「预审结果」= 审稿意见; 现为「终稿」= 最终答复本身。 */
+								const frFleet = (FR && FR.refs && FR.refs.length) ? FR.refs : effRefs;
+								const frRefs = frFleet.map((r) => (typeof r === "string" ? { model: r, injection: FINAL_INJECTION_NAME, kind: "终稿" } : { model: r.model, injection: FINAL_INJECTION_NAME, kind: "终稿", ...(r.effort ? { effort: r.effort } : {}) }));
+								/* 【链路精简·剥 tools】终稿路**不带工具定义**: 它只负责写终稿(纯文本任务),
+								 *   带工具会让模型转入 tool_use 路径 ⇒ 正文永远不完成(生产实测: 二次 agg 即栽在这里)。
+								 *   ⚠ options 深冻结 ⇒ 不可原地改; frRefOpts 本身是新对象, 直接改它安全。
+								 *   ⚠ 代价: 不再复用主会话前缀缓存 ⇒ 但本链路输入本就不含历史(已精简),
+								 *   少一次 18 万 token 重算远比缓存重要。 */
+								const frRefOpts = { system: options.system, raw: true };
+								const frJob = makeStageJob(ctx, "moa-native 终审预审[" + frRefs.length + " 路]");
+								let frOut;
+								try { frOut = await runRefs(ctx.llm, { ...E, refs: frRefs }, frMsgs, options.signal, frJob, slots, frRefOpts, tr);; }
+								catch (e) { frJob.done(false); throw e; }
+								if (!frOut || !frOut.ok) {
+									log(E, "error", "终审拍: 预审 refs 全败 → 回落 v1");
+									frJob.done(false);
+								} else {
+									frJob.done(true);
+									/* 诊断: 预审 refs 成功路数与产出体量(runRefs 返回的 results[] 元素含
+									 * ok/text/label/injection; 供块尾统一写进 tr.fr)。 */
+									frRefsOk = (frOut.results || []).filter((r) => r && r.ok).length;
+									frRefsChars = (frOut.results || []).reduce((a, r) => a + ((r && r.ok && typeof r.text === "string") ? r.text.length : 0), 0);
+									/* 【链路精简 2026-12-06·用户裁定方向】终审链由三跳改两跳。
+									 * 【原设计】agg 出 v1 → 单旗舰**审稿** → agg 据审**改写**(二次 agg)。
+									 * 【实测浪费】ledger: 预审 inTok=181770(cacheRead=184) + 二次 agg inTok=181627(cacheRead=128)
+									 *   ⇒ 终审链约 36 万 token 且前缀缓存几乎不命中 —— 同一段历史(含主会话读过的所有代码)
+									 *   被**重复发了两遍**给两个不同的调用; 且二次 agg 在超大输入下复读历史工具原文,
+									 *   被守卫判死(GUARD_DEGENERATED)⇒「二次 agg 落地」在生产从未成功。
+									 * 【新设计】单旗舰**直接出终稿**: 输入 = 裁剪上下文(可选) + v1 全文 + 终稿指令;
+									 *   agg 的 v1 只作**素材**不外发; 用户看到的终稿 100% 来自单旗舰。
+									 * 【实验依据·反代直打】M4 不带工具定义即可产出 1200~1700 字终稿且审阅意见被正确采纳;
+									 *   复读真因是**输入规模**(精简 inTok≈1.5k → 正文 1984 字/复读特征全 0;
+									 *   臃肿 inTok≈21k → 正文仅 31 字)⇒ 不喂整段历史, 而不是给工具痕迹继续打补丁。
+									 * 【兜底】终稿无实质正文 ⇒ 回落 v1(三重兜底 L3 不变: 用户绝不看不到答复)。 */
+									frV2Text = "";
+									frV2ChunkCount = 0;
+									frV2Types = {};
+									frV2Err = "";
+									log(E, "info", "终审拍: 单旗舰直出终稿(" + frOut.results.filter((r) => r.ok).length + " 路)");
+									/* 终稿正文 = 单旗舰路的产出。多路时取最长的一路(阵容默认单路;
+									 *   取最长 = 稳定且不引入跨路拼接风险)。 */
+									const frFinals = (frOut.results || []).filter((r) => r && r.ok && typeof r.text === "string" && r.text.trim());
+									if (!frFinals.length) {
+										log(E, "error", "终审拍: 终稿路无实质正文 → 回落 v1");
+									} else {
+										let frBest = frFinals[0];
+										for (const r of frFinals) if (r.text.length > frBest.text.length) frBest = r;
+										const frFinalBody = stripDoneMarker(frBest.text);
+										if (!frFinalBody.trim()) {
+											log(E, "error", "终审拍: 终稿路只有标记无正文 → 回落 v1");
+										} else {
+											frV2Text = frFinalBody;
+											frV2Chars = frV2Text.length;
+											frReviewOk = true;
+											/* 转发终稿(一次性; v1 从未转发过 ⇒ 不会重复) */
+											yield { type: "text-delta", index: 0, text: frV2Text };
+											/* 强制完成标记: 终稿末尾若无 [DONE] → 补写(流未关, 可 yield) */
+											if (!/\[\s*DONE\s*\]/i.test(frV2Text)) {
+												yield { type: "text-delta", index: 0, text: String.fromCharCode(10, 10) + DONE_MARKER };
+											}
+											traceAggDone(tr, true, aggChars + frV2Text.length, null);
+											/* 【归档顺序修复 2026-12-06】必须**先写 fr 诊断再归档**:
+											 *   traceFinish 内部立刻 traceArchiveLine(整条 JSON.stringify 落盘)
+											 *   ⇒ 若此处不先写 tr.fr, 归档条目就没有 fr(实测成功条目 fr.reviewOk 恒缺失)。
+											 *   writeFrDiag 是闭包, 调用时求值 ⇒ 取到的正是刚设好的 frReviewOk/frV2Chars。 */
+											writeFrDiag();
+											traceFinish(tr, "done");
+										}
+									}
+							}
+							} catch (e) {
+								log(E, "error", "终审拍失败(" + errText(e) + ") → 回落 v1");
+							}
+							if (!frReviewOk) {
+								/* 回落: yield 已缓存的 v1(三重兜底 L3)——用户绝不看不到答复。
+								 * 【口径 2026-12-05】判「v1 有实质正文」用 frHasBody(frV1Text) —— 与 v2 侧
+								 * (frHasBody(frV2Text))同源同口径; 不用 chunks.length(缓存里混着结构块/思考块,
+								 * 只吐标记时 length>0 但无正文 ⇒ 原样 yield 会让用户看到空答复)。
+								 * 无实质正文时补一条说明文本, 保证「有产出」这一最低契约。 */
+								if (frHasBody(frV1Text)) { for (const c of frV1Chunks) yield c; }
+								else { yield { type: "text-delta", index: 0, text: String.fromCharCode(10, 10) + "(本轮聚合产出为空, 终审拍已回落)" }; }
+								frV1Chunks = [];
+							}
+							/* 【maxRounds 计数落地·修正 2026-12-06】终审链**本轮实际尝试**即计数(成功产出 v2 与回落 v1 都算)。
+							 * 【原实现缺陷·生产实测证伪】原计数只在 `frReviewOk=true` 的成功分支 +1,
+							 *   但生产 trace 里 `fr.reviewOk` 恒 false / `fellBack` 恒 true(12-06 实测 101/101)
+							 *   ⇒ 计数器**永不增长** ⇒ frActive 仍恒真 ⇒ [DONE] 注入照旧每轮发出、
+							 *   「总是预审」照旧 ⇒ maxRounds 形同虚设(裁定「只做一次」未落实)。
+							 * 【口径·用户裁定「终审只做一次」】maxRounds = **终审尝试次数**上限,
+							 *   不是成功次数: 一次机会用掉即不再追加; 失败(回落 v1)也消耗该次机会,
+							 *   避免「每轮都白试一次」。
+							 * 【达到上限后的行为】下一轮 frUsed >= maxRounds ⇒ frActive=false ⇒
+							 *   ①不再注入 [DONE](用户对话里的孤立注入消失);
+							 *   ②不再预审(「总是预审」消失);
+							 *   ③一切恢复常规(定调/巡检照常跑, 无压制)。 */
+							const frSid = options.sessionId || "-";
+							frUsedRounds.set(frSid, (frUsedRounds.get(frSid) || 0) + 1);
+							log(E, "info", "终审拍: 本轮终审尝试已计数(已用 " + frUsedRounds.get(frSid) + "/" + FR.maxRounds + " 轮; " + (frReviewOk ? "成功产出 v2" : "回落 v1") + ")");
+						}
+						/* 诊断入 trace(块尾): 走闭包 writeFrDiag()(定义见上方)。
+						 * 【为何不再内联赋值】内联版本在**成功路径**写得太晚(:3385 已 traceFinish 归档)
+						 *   ⇒ 归档条目缺 fr; 改闭包后成功路径在归档前也写一次(见 :3385 附近)。 */
+						writeFrDiag();
+					} else if (frDone && frActive && frReviewDone) {
+						/* 同一 turn 内二次触发(已终审过一次) → 直接产出, 不再终审。
+						 * 【判空门 2026-12-05】只在有实质正文时转发缓存。
+						 * 口径: frHasBody(frV1Text) —— 与其余三处回落同源(不用 chunks.length:
+						 * 缓存里混着结构块/思考块, 只吐标记时 length>0 但无正文 ⇒ 会让用户看到空答复)。
+						 * 【不补说明文本】此分支进入时 frReviewDone 已 true ⇒ 上面的回落分支已把
+						 * frV1Chunks 清空 ⇒ 补文本会在正常路径上多打一行无意义输出。 */
+						if (frHasBody(frV1Text)) { for (const c of frV1Chunks) yield c; }
+						frV1Chunks = [];
 					}
 					traceAggDone(tr, !finErr, aggChars, finErr);
 					traceFinish(tr, finErr ? "failed" : "done");
@@ -2812,23 +3681,72 @@ function apply(ctx) {
 						refs: [...refStats.values()].map((s) => ({ ...s, avgMs: s.calls ? Math.round(s.ms / s.calls) : 0, avgChars: s.calls ? Math.round(s.chars / s.calls) : 0 })).sort((a, b) => b.calls - a.calls),
 						agg: { calls: aggCalls, avgMs: aggCalls ? Math.round(aggMs / aggCalls) : 0, avgChars: aggCalls ? Math.round(aggChars / aggCalls) : 0, fails: aggFails },
 					};
-					/* 借鉴点①: 成本估算(读时计算不落盘——价格表会变; 需 config.prices={ "prov/model": {in,out $/Mtok} };
-					 * 输入侧零落盘无法精确, 只算输出侧 chars/2≈tok 粗估) */
+					/* 借鉴点①: 成本估算(读时计算不落盘——价格表会变)。
+					 * ★ [2026-12-05 批次B·费用实际记录] 旧实现只认 config.prices(生产 config **无该键** ⇒ 整段落空
+					 *   ⇒ trace.json 的 cost 恒为 null), 且只算**输出侧** chars/2 粗估(input 侧 p.in 从未被读)。
+					 *   新实现: ①价表走**盘上 RMB 价表**(loadTracePricing), 与 usage-ledger/lib.mjs 同源同单位
+					 *   (元/百万 token) ⇒ 看板与 trace 数字可比, 不引入第四套价表;
+					 *   ②token 优先用 provider 的**真实 usage**(refs 侧由 callRef 的 usage chunk 落进 entry.refs[i].usage;
+					 *   agg 侧 usage 已随会话日志被 usage-ledger 记账 ⇒ **此处不重复计 agg 的 token**, 只计 refs);
+					 *   ③无 usage 时回退 chars/2 粗估(保留旧行为作兜底, 并在 note 里标明口径)。
+					 *   ⚠ config.prices 仍被支持(优先级最高, 供用户手动覆盖), 但不再是唯一来源。 */
 					let prices = null, cost = null;
 					try {
 						const raw = JSON.parse(readFileSync(NATIVE_CONFIG_PATH, "utf8"));
-						if (raw && raw.prices && typeof raw.prices === "object") {
-							prices = raw.prices;
-							let refsChars = 0;
-							for (const e of filtered) for (const r of (e.refs || [])) if (Number.isFinite(r.chars)) refsChars += r.chars;
-							const priceOf = (pm) => prices[pm] || (prices[pm.split("@")[0]]) || null;
-							let c = 0, matched = false;
-							for (const s of stats.refs) { const p = priceOf(s.key.split("@")[0]); if (p && Number.isFinite(p.out)) { c += (s.chars / 2 / 1e6) * p.out; matched = true; } }
-							const aggKey = filtered.find((e) => e.agg) || null;
-							if (aggKey && aggKey.agg) { const p = priceOf(aggKey.agg.provider + "/" + aggKey.agg.model); if (p && Number.isFinite(p.out)) { c += (aggChars / 2 / 1e6) * p.out; matched = true; } }
-							if (matched) cost = { refsChars, aggChars, outputTokEst: Math.round((refsChars + aggChars) / 2), costEst: Math.round(c * 10000) / 10000, note: "输出侧粗估(tok≈chars/2); 输入侧不落盘未计" };
+						if (raw && raw.prices && typeof raw.prices === "object") prices = raw.prices;
+					} catch { /* config 无 prices → 走盘上价表 */ }
+					{
+						const disk = loadTracePricing();
+						/* 价表合并: 盘上价表为底, config.prices 覆盖(键形如 "prov/model") */
+						const priceOf = (provider, model, effort) => {
+							if (!provider || !model) return null;
+							const pm = provider + "/" + model;
+							if (prices) {
+								const p = prices[pm] || prices[provider + "/" + model + (effort ? "@" + effort : "")] || prices[provider];
+								if (p && (Number.isFinite(p.in) || Number.isFinite(p.out) || Number.isFinite(p.cache))) return p;
+							}
+							const dp = disk.priceOf(provider, model);
+							return dp;
+						};
+						let c = 0, matched = false;
+						let refsChars = 0, refsIn = 0, refsOut = 0, refsCache = 0, refsWithUsage = 0, refsNoUsage = 0;
+						for (const e of filtered) {
+							for (const r of (e.refs || [])) {
+								if (Number.isFinite(r.chars)) refsChars += r.chars;
+								const u = r.usage;
+								const p = priceOf(r.provider, r.model, r.effort);
+								if (u && Number.isFinite(u.inputTokens)) {
+									/* 真实 token: inputTokens=未缓存输入, cacheReadTokens/cacheWriteTokens 分列(DSH 契约) */
+									const inTok = Number.isFinite(u.inputTokens) ? u.inputTokens : 0;
+									const outTok = Number.isFinite(u.outputTokens) ? u.outputTokens : 0;
+									const cacheTok = (Number.isFinite(u.cacheReadTokens) ? u.cacheReadTokens : 0) + (Number.isFinite(u.cacheWriteTokens) ? u.cacheWriteTokens : 0);
+									refsIn += inTok; refsOut += outTok; refsCache += cacheTok; refsWithUsage++;
+									if (p) {
+										if (Number.isFinite(p.in)) c += (inTok / 1e6) * p.in;
+										if (Number.isFinite(p.out)) c += (outTok / 1e6) * p.out;
+										if (Number.isFinite(p.cache)) c += (cacheTok / 1e6) * p.cache;
+										matched = true;
+									}
+								} else {
+									refsNoUsage++;
+									if (p && Number.isFinite(p.out)) { c += ((r.chars || 0) / 2 / 1e6) * p.out; matched = true; } /* 回退: chars/2 粗估输出侧 */
+								}
+							}
 						}
-					} catch { /* config 无 prices → null */ }
+						if (matched) {
+							const totalTok = refsIn + refsOut + refsCache;
+							cost = {
+								costRmb: Math.round(c * 10000) / 10000,
+								refsChars, refsIn, refsOut, refsCache, refsWithUsage, refsNoUsage,
+								totalTok,
+								/* 口径说明: refs 真实 usage 优先(输入/输出/缓存三档分别计价); 无 usage 的路回退 chars/2 粗估输出侧;
+								 * 模型未入价表时落 provider 级兜底价(同 usage-ledger 既有口径);
+								 * agg token **不在此计**(agg usage 已随会话日志由 usage-ledger 记账, 计两遍=双计)。 */
+								note: "refs 侧真实 usage 计价(元/百万, 与 usage-ledger 同源价表); 无 usage 的路回退 chars/2 粗估输出侧; 模型未入价表走 provider 兜底价; agg 不在此计(已随会话日志记账, 避免双计)",
+								pricingSource: prices ? "config.prices + 盘上价表" : "盘上价表",
+							};
+						}
+					}
 					/* 可选工作区清单(下拉数据; 全 ring 扫) */
 					const wss = new Set();
 					for (const e of traceRing) { const w = e.ws || wsOf(e.sessionId); if (w) wss.add(w); }

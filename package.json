@@ -1,6 +1,6 @@
 {
   "name": "dsh-moa-native",
-  "version": "4.7.1",
+  "version": "4.7.2",
   "description": "Native Mixture-of-Agents for DeepSeek Harness — generation-time fusion: reference models advise, the acting model executes. Config-as-model recipes, per-route injection modules, workspace-isolated run traces.",
   "type": "module",
   "main": "./host.mjs",
@@ -43,6 +43,9 @@
   ],
   "license": "MIT",
   "author": "DDL095",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DDL095/dsh-moa-native.git"

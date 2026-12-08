@@ -1,0 +1,5 @@
+# 发布仓行尾归一（行尾决定上架字节）
+# 本仓是 npm publish 的现场打包目录 ⇒ 该目录行尾直接决定上架字节。
+# 缺此文件时，core.autocrlf=true 的机器 clone 出来是 CRLF，打出"半归一"产物
+# （内容无误、字节与其他渠道不一致）——dsh-depth-tool-gate v0.16.1 已踩过该坑并在此固化。
+* text=auto eol=lf

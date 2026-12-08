@@ -58,7 +58,27 @@ window.__ModuleLoader__.load({
 				 * 全局与配方私属两处共用本归一器(同构保往返)。字符串输入=默认注入。 */
 				const normLane = (r) => (r && typeof r === "object") ? { model: typeof r.model === "string" ? r.model : "", injection: typeof r.injection === "string" ? r.injection : "" } : { model: String(r || ""), injection: "" };
 				const normTieredEdit = (t) => { t = (t && typeof t === "object") ? t : {}; return { initial: (t.initial === "patrol" || t.initial === "off") ? t.initial : "steering", n: Number.isFinite(Math.floor(Number(t.n))) ? String(Math.floor(Number(t.n))) : "4", m: Number.isFinite(Math.floor(Number(t.m))) ? String(Math.floor(Number(t.m))) : "", steering: Array.isArray(t.steering) ? t.steering.map(normLane).filter((x) => x.model) : [], patrolFollowRefs: !(Array.isArray(t.patrol) && t.patrol.filter((s) => (typeof s === "string" && s.trim()) || (s && typeof s === "object" && s.model)).length), patrol: Array.isArray(t.patrol) ? t.patrol.map(normLane).filter((x) => x.model) : [] }; };
-					const normRecipe = (v, fb, top) => {
+				/* 2026-12-05: 终审拍配置归一(on/refs/maxRounds; refs 元素=字符串或{model,effort})
+				 * ★ 作用域修复(2026-12-05 18:3x 生产报错「加载失败: normFinalReviewEdit is not defined」):
+				 *   本函数原先声明在 save() 的 try 块内(第 266 行附近), 而它在下方 normRecipe()
+				 *   (第 79 行) 里被调用 —— normRecipe 属于**加载闭包**(useEffect), 与 save() 是
+				 *   两个互不相交的函数作用域 ⇒ 加载期调用时该 const 尚未绑定 ⇒ ReferenceError:
+				 *   normFinalReviewEdit is not defined ⇒ 控制台整块加载失败。
+				 *   修法: 把声明**提到加载闭包内**(与 normTieredEdit / normRecipe 同层), 加载期与
+				 *   保存期共用同一份实现(单一定义, 避免两处漂移)。
+				 *   触发条件: 配方里存在 finalReview 对象(顶层无 finalReview 时短路求值不触发,
+				 *   所以只有"配方级终审拍配置"的会话才会崩 —— 与本机
+				 *   moa-native.config.json 中「minimax审查定调模式」配方带 finalReview 一致)。 */
+				const normFinalReviewEdit = (v) => {
+					if (!v || typeof v !== "object") return undefined;
+					const refs = [];
+					if (Array.isArray(v.refs)) for (const r of v.refs) {
+						if (typeof r === "string" && r.trim()) refs.push({ model: r.trim(), effort: "" });
+						else if (r && typeof r === "object" && typeof r.model === "string" && r.model.trim()) refs.push({ model: r.model.trim(), effort: typeof r.effort === "string" ? r.effort : "" });
+					}
+					return { on: !!v.on, refs, maxRounds: Number.isFinite(v.maxRounds) ? Math.max(0, Math.floor(v.maxRounds)) : 1 };
+				};
+				const normRecipe = (v, fb, top) => {
 						v = v || {};
 						/* §十一 v15: refs 元素内部统一对象 {model, injection}(字符串输入=默认注入);
 						 * 序列化时无注入还原字符串(最小 diff), 有注入输出对象 */
@@ -76,6 +96,7 @@ window.__ModuleLoader__.load({
 							aggInjection: typeof v.aggInjection === "string" && v.aggInjection ? v.aggInjection : "agg_default",
 							inputModalities: Array.isArray(v.inputModalities) ? (v.inputModalities.includes("image") ? "both" : "text") : "", /* §二十八 v4.3.7: 视觉声明往返保持(""/text/both), 面板保存不丢手工字段 */
 							tiered: (v.cadence_tiered && typeof v.cadence_tiered === "object") ? normTieredEdit(v.cadence_tiered) : undefined, /* v4.4.0: 配方私属节拍参数表(undefined=无私属, 消费共享全局) */
+							finalReview: (v.finalReview && typeof v.finalReview === "object") ? normFinalReviewEdit(v.finalReview) : undefined, /* 2026-12-05: 终审拍配置往返(on/refs/maxRounds) */
 						};
 					};
 					/* 内置只读快照(effective 合并表中, raw.recipes 没有的内置名=未覆盖) */
@@ -87,7 +108,7 @@ window.__ModuleLoader__.load({
 						recipe: typeof raw.recipe === "string" ? raw.recipe : "",
 						recipes: recipesInit,
 						builtinSnap,
-						direct: normRecipe({ refs: raw.refs, aggregator: raw.aggregator, aggInjection: raw.aggInjection, mode: raw.mode, cadence: raw.cadence, settle_ms: raw.settle_ms, reference_max_tokens: raw.reference_max_tokens, debug: raw.debug }, ["minimax-fast", "kimi-flagship"], true),
+						direct: normRecipe({ refs: raw.refs, aggregator: raw.aggregator, aggInjection: raw.aggInjection, mode: raw.mode, cadence: raw.cadence, settle_ms: raw.settle_ms, reference_max_tokens: raw.reference_max_tokens, debug: raw.debug, finalReview: raw.finalReview }, ["minimax-fast", "kimi-flagship"], true),
 						slots: JSON.parse(JSON.stringify(raw.slots && typeof raw.slots === "object" ? raw.slots : {})),
 						disabled_models: Array.isArray(raw.disabled_models) ? raw.disabled_models.slice() : [],
 						/* §二十六 v27: subagent 门控("passthrough"|"full"|数字串=every_n) */
@@ -174,6 +195,30 @@ window.__ModuleLoader__.load({
 			const setTgtRef = (i, nv) => { const a = tgt.refs.slice(); a[i] = Object.assign({}, a[i], { model: nv }); setTgtRaw({ refs: a }); };
 			const setTgtInj = (i, ninj) => { const a = tgt.refs.slice(); a[i] = Object.assign({}, a[i], { injection: ninj }); setTgtRaw({ refs: a }); };
 			const setTgtInc = (i, v) => { const a = tgt.refs.slice(); a[i] = Object.assign({}, a[i], { includeReasoning: !!v }); setTgtRaw({ refs: a }); }; /* §十九 v22-B: 思考传递勾选 */
+			/* 2026-12-05: 终审拍配置写回(配方级)。
+			 * 【为何是「删键」而非写 on:false】host 侧 nativeCfg.save 是浅合并 `{...cur, ...patch}`
+			 * (host.mjs:3772-3786) ⇒ 省略某键 = **保留盘上旧值**。故关闭终审拍必须
+			 * 显式删掉 finalReview 键, 写 {on:false} 会让盘上残留一个 finalReview 对象
+			 * (host 侧 parseFinalReview 仍会解析它 ⇒ 虽 on=false 不生效, 但面板读回会显示
+			 *  "已配置但关闭" 的歧义态)。范式照抄 client.mjs:445 的 tieredOwn 开关(去勾=delete nt.tiered)。
+			 * 【refs 形态差异】常规 refs 元素是 {model, injection, includeReasoning}, 且 model 串里
+			 * 带 @effort; 终审拍 refs 元素是 {model, effort} **两字段**(host 侧 parseFinalReview
+			 * 读 {model, effort}, 且不拆 @effort) ⇒ 这里用 TripleSelect 的单串值拆成两字段存。 */
+			const frCur = tgt.finalReview || { on: false, refs: [], maxRounds: 1 };
+			const setFr = (patch) => setTgtRaw({ finalReview: Object.assign({}, frCur, patch) });
+			const setFrRef = (i, nv) => {
+				const [bare, eff] = splitEffort(nv);
+				const a = (frCur.refs || []).slice();
+				a[i] = Object.assign({}, a[i], { model: bare, effort: eff || "" });
+				setFr({ refs: a });
+			};
+			const frToggle = (on) => {
+				/* 去勾: finalReview 置 undefined ⇒ outRecipe 的 serFinalReview(undefined) 返回 undefined
+				 * ⇒ 落盘不含 finalReview 键 ⇒ host 侧 parseFinalReview(undefined)=null ⇒ 关闭。
+				 * (不能写 {on:false}: host save 是浅合并, 省略键=保留盘上旧值 ⇒ 删不掉。) */
+				if (!on) { setTgtRaw({ finalReview: undefined }); return; }
+				setFr({ on: true, refs: (frCur.refs || []).length ? frCur.refs : [], maxRounds: Number.isFinite(frCur.maxRounds) ? frCur.maxRounds : 1 });
+			};
 			/* §七 v9: 三级下拉(provider→model→effort), 与 DSH 会话 UI 同构; 值仍存 "provider/model@effort" */
 			const TripleSelect = ({ val, onCh }) => {
 				const [bare0, eff] = splitEffort(val);
@@ -261,13 +306,29 @@ window.__ModuleLoader__.load({
 					 * "配方未设 cadence ⇒ 继承顶层激活位"这一支永远走不到)。现用本文件既有"未绑定"惯用法(mode 用 ""):
 					 * 未设 = "" ⇒ cadOut("") 返回 undefined ⇒ 该键被 JSON.stringify 丢弃 ⇒ host 端配方真无 cadence 键 ⇒ 继承成立。
 					 * ⚠ cadOut 末臂兜底会吃空串 ⇒ 必须先判 "" (否则顶层直配也会被写成 {every_n:2}——比原缺陷更贵)。 */
+				/* 2026-12-05: 终审拍序列化(on=false→省略键; refs 空→省略 refs) */
+				const serFinalReview = (fr) => {
+					if (!fr || !fr.on) return undefined;
+					const o = { on: true };
+					const refs = (Array.isArray(fr.refs) ? fr.refs : []).filter((r) => r && r.model && String(r.model).trim()).map((r) => (r.effort ? { model: r.model, effort: r.effort } : { model: r.model }));
+					if (refs.length) o.refs = refs;
+					if (Number.isFinite(fr.maxRounds) && fr.maxRounds !== 1) o.maxRounds = fr.maxRounds;
+					return o;
+				};
 					const cadOut = (v) => v === "" || v === undefined || v === null ? undefined : v === "user_turn" ? "user_turn" : v === "per_iteration" ? "per_iteration" : v === "tiered" ? "tiered" : { every_n: Math.max(1, parseInt(v, 10) || 2) }; /* 验证期修复: tiered 档直通(节拍参数在 cadence_tiered 独立顶层键, 不随本字段序列化) */
 					/* §十一 v15: refs 序列化——无注入还原字符串(最小 diff), 有注入输出 {model,injection} */
 					const serRef = (x) => { if (!x || !x.model) return ""; const base = (x.injection && x.injection !== "__default__") ? { model: x.model, injection: x.injection } : x.model; return (x.includeReasoning === true) ? Object.assign({}, typeof base === "string" ? { model: base } : base, { includeReasoning: true }) : base; }; /* §十九 v22-B: 勾选=对象形态带 includeReasoning, 未勾=最小 diff */
-					const outRecipe = (r) => { const o = { refs: r.refs.filter((x) => x && x.model && x.model.trim()).map(serRef), aggregator: r.aggregator }; if (r.aggInjection && r.aggInjection !== "agg_default") o.aggInjection = r.aggInjection; if (r.mode) o.mode = r.mode; if (r.cadence) o.cadence = cadOut(r.cadence); if (r.settle_ms !== "") o.settle_ms = Math.max(0, parseInt(r.settle_ms, 10) || 2000); if (r.reference_max_tokens !== "") o.reference_max_tokens = parseInt(r.reference_max_tokens, 10); if (r.debug) o.debug = true; if (r.inputModalities === "text" || r.inputModalities === "both") o.inputModalities = r.inputModalities === "text" ? ["text"] : ["text", "image"]; if (r.tiered) { const tp2 = { initial: r.tiered.initial || "steering", steering: serLanes(r.tiered.steering) }; const n2 = tieredN(r.tiered.n); if (n2 !== null) tp2.n = n2; const m2 = tieredM(r.tiered.m); if (m2 !== null) tp2.m = m2; if (!r.tiered.patrolFollowRefs) tp2.patrol = serLanes(r.tiered.patrol); o.cadence_tiered = tp2; } return o; }; /* §二十八: 显式视觉声明随配方序列化(空=省略走派生); v4.4.0: 配方私属节拍参数表整体序列化(降级哨兵在 patch 层统一剥离) */
+					const outRecipe = (r) => { const o = { refs: r.refs.filter((x) => x && x.model && x.model.trim()).map(serRef), aggregator: r.aggregator }; if (r.aggInjection && r.aggInjection !== "agg_default") o.aggInjection = r.aggInjection; if (r.mode) o.mode = r.mode; if (r.cadence) o.cadence = cadOut(r.cadence); if (r.settle_ms !== "") o.settle_ms = Math.max(0, parseInt(r.settle_ms, 10) || 2000); if (r.reference_max_tokens !== "") o.reference_max_tokens = parseInt(r.reference_max_tokens, 10); if (r.debug) o.debug = true; if (r.inputModalities === "text" || r.inputModalities === "both") o.inputModalities = r.inputModalities === "text" ? ["text"] : ["text", "image"]; if (r.tiered) { const tp2 = { initial: r.tiered.initial || "steering", steering: serLanes(r.tiered.steering) }; const n2 = tieredN(r.tiered.n); if (n2 !== null) tp2.n = n2; const m2 = tieredM(r.tiered.m); if (m2 !== null) tp2.m = m2; if (!r.tiered.patrolFollowRefs) tp2.patrol = serLanes(r.tiered.patrol); o.cadence_tiered = tp2; } const frOut = serFinalReview(r.finalReview); if (frOut) o.finalReview = frOut; return o; }; /* §二十八: 显式视觉声明随配方序列化(空=省略走派生); v4.4.0: 配方私属节拍参数表整体序列化(降级哨兵在 patch 层统一剥离) */
 					const patch = {
 						mode: edit.direct.mode || undefined,
 						recipes: (() => { const o = {}; for (const [k, v] of Object.entries(edit.recipes)) o[k] = outRecipe(v); return o; })(),
+						/* 2026-12-05: 顶层(direct 直配态)终审拍。
+						 * 【为何必须显式写 null】host 侧 nativeCfg.save 是浅合并 `{...cur, ...patch}`
+						 * (host.mjs:3772-3786) ⇒ 省略某键 = 保留盘上旧值。配方级 finalReview 走
+						 * patch.recipes 的**全量替换**(outRecipe 不写 finalReview 键 ⇒ 该键被替换掉)⇒ 天然可删;
+						 * 但顶层键在 patch 里若省略就永远删不掉 ⇒ 去勾时必须显式传 null(host 侧 null=删键)。
+						 * 顶层为 null 时 host 的 parseFinalReview(null)=null ⇒ 关闭, 回落配方级。 */
+						finalReview: (() => { const frOut2 = serFinalReview(edit.direct.finalReview); return frOut2 ? frOut2 : null; })(),
 						refs: edit.direct.refs.filter((x) => x && x.model && x.model.trim()).map(serRef),
 						injections: (() => { const o = {}; for (const [k, v] of Object.entries(edit.injections)) if (v && v.trim()) o[k] = v; return o; })(),
 						aggregator: edit.direct.aggregator,
@@ -389,7 +450,7 @@ window.__ModuleLoader__.load({
 								 * 若下拉无匹配项, 浏览器会视觉回落到首项 user_turn(正是本轮在消灭的档位谎报), 且用户无法改回继承。
 								 * 顶层(direct)不提供此选项: 顶层必有档(host 缺省即 user_turn)。 */
 								usingRecipe ? React.createElement("option", { value: "" }, "未设·继承顶层") : null,
-								React.createElement("option", { value: "user_turn" }, "user_turn"), React.createElement("option", { value: "per_iteration" }, "per_iteration"), React.createElement("option", { value: "tiered" }, "tiered·节拍(定制)"), Array.from({ length: 10 }, (_, i) => i + 1).map((n) => React.createElement("option", { key: "cad" + n, value: String(n) }, "跳" + n + "步")))),
+								React.createElement("option", { value: "user_turn" }, "user_turn"), React.createElement("option", { value: "per_iteration" }, "per_iteration"), React.createElement("option", { value: "tiered" }, "tiered·节拍(定制)"), Array.from({ length: 20 }, (_, i) => i + 1).map((n) => React.createElement("option", { key: "cad" + n, value: String(n) }, "跳" + n + "步")))),
 						(tgt.cadence === "tiered") ? (() => {
 							/* v4.4.0 配方私属节拍表(用户实锤: 全局共享致「改一个配方的定调, 另一个也变」)——
 							 * 私属表在位(tieredOwn)=本编辑器读写配方表(全局不动); 不在位=读写全局(验证期修复 v3 语义保留)。 */
@@ -431,12 +492,40 @@ window.__ModuleLoader__.load({
 									"🎯 意图落点: 「重模型定调 + 轻模型巡查」= 上面的定调拍阵容放重模型(方向判断, 每 m 步) + 下面的巡检拍沿用 refs(轻模型执行校订, 每 n 步)。配方自己的 refs 只是巡检回落池——节拍档下 refs 不再承担定调职责。当前定调阵容 " + ((ct.steering || []).length ? (ct.steering || []).length + " 路" : "空(回落 refs)") + " · 巡检阵容 " + (ct.patrolFollowRefs ? "沿用 refs" : ((ct.patrol || []).length + " 路")) + "。"),
 							(st && st.tieredReadBackDegraded) ? React.createElement("div", { style: { color: "var(--dsh-error, #c46)", fontSize: "12px", margin: "2px 0" } }, "⚠ 节拍参数读回降级(rawJson 直通缺失)——保存将跳过 cadence_tiered 防覆盖, 请刷新页面重试") : null);
 						})() : null,
-							React.createElement("label", null, " settle_ms ", React.createElement("input", { value: tgt.settle_ms, placeholder: "2000", onChange: (e) => setTgtRaw({ settle_ms: e.target.value }), style: Object.assign({}, inputStyle, { width: "66px" }) })),
+						/* 2026-12-05: 终审拍开关(用户反馈「面板里没看到终审审查开关」)。
+						 * 【落点】配方级字段(host 侧 parseFinalReview: 配方级 > 顶层)⇒ 用 setTgtRaw。
+						 * 【形态】虚线盒 = 与「节拍参数」块同款容器(两者都是「开关联动的配置组」)。
+						 * 【开关语义】勾=启用终审拍(on=true); 去勾=finalReview 置 undefined ⇒ 落盘删键 ⇒ host 侧关闭。
+						 * 【refs 形态】终审拍 refs 是 {model, effort} 两字段(与常规 refs 的 {model, injection} 不同,
+						 *   且 host parseFinalReview 不拆 @effort)⇒ 这里 model 存裸名, effort 单独存。
+						 * 【不压制提示】终审拍启用时节拍引擎**照常运行**(2026-12-07 删压制裁定:
+						 *   终审轮照常发常规 refs、照常注入 guidance)⇒ 面板如实写清, 免得用户
+						 *   以为开了终审拍就等于定调/巡检不跑了。 */
+						React.createElement("div", { style: Object.assign({}, hintStyle, { border: "1px dashed rgba(127,127,127,0.4)", borderRadius: "6px", padding: "6px 10px", margin: "2px 0" }) },
+							React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" } },
+								"⚖️ 终审拍:",
+								React.createElement("label", { title: "终审拍: agg 产出完成标记后, 把 agg 那版草稿交给单旗舰**直接出终稿**(两跳)。 勾选=启用; 去勾=删除本配方的 finalReview 配置(关闭)。 ⚠ 启用后**定调拍与巡检拍全部熄火**(节拍引擎被压制), 因为终审拍是「事件驱动的一次性终审」, 与周期节拍互斥。", style: { fontSize: "12px", display: "flex", gap: "4px", alignItems: "center" } },
+									React.createElement("input", { type: "checkbox", checked: !!frCur.on, onChange: (e) => frToggle(e.target.checked) }),
+									frCur.on ? " 已启用(常规 refs 照发, advisory 经 v1 传入终稿)" : " 未启用"),
+								frCur.on ? React.createElement("label", { title: "终审拍最大轮次(用户裁定=只做一次 ⇒ 保持 1)。", style: { fontSize: "12px" } }, " 轮次 ",
+									React.createElement("input", { value: String(frCur.maxRounds), onChange: (e) => setFr({ maxRounds: Math.max(0, Math.floor(Number(e.target.value) || 0)) }), style: Object.assign({}, inputStyle, { width: "46px" }), placeholder: "1" })) : null),
+							frCur.on ? React.createElement("div", null,
+								React.createElement("div", { style: { fontSize: "12px", margin: "2px 0" } }, "终稿阵容(单旗舰推荐·注入强制 final_default·不给 injection 配置键):"),
+								(frCur.refs || []).map((v, i) => React.createElement("div", { key: "fr" + i, style: { display: "flex", gap: "4px", alignItems: "center", margin: "2px 0" } },
+									React.createElement(TripleSelect, { val: (v.model || "") + (v.effort ? "@" + v.effort : ""), onCh: (nv) => setFrRef(i, nv) }),
+									modBadge(v.model),
+									React.createElement("button", { onClick: () => setFr({ refs: (frCur.refs || []).filter((_, j) => j !== i) }), style: Object.assign({}, inputStyle, { padding: "0 8px" }) }, "✕"))),
+								React.createElement("button", { onClick: () => setFr({ refs: (frCur.refs || []).concat([{ model: "", effort: "" }]) }), style: Object.assign({}, inputStyle, { padding: "0 10px" }) }, "+ 终稿路"),
+								React.createElement("div", { style: { fontSize: "12px", opacity: 0.9, margin: "4px 0 2px", padding: "4px 8px", borderLeft: "2px solid rgba(127,127,127,0.45)", background: "rgba(127,127,127,0.06)" } },
+									"🎯 落点: 终稿阵容为空时**回落本配方的常规 refs**(host 侧会告警「自己审自己」)⇒ 通常填一路更重的旗舰模型(如 MiniMax-M4)。终稿路**不带工具定义**(纯文本任务)且**只吃裁剪上下文**(默认 0 轮 = 最省), 与常规拍不共享前缀缓存。"),
+							) : React.createElement("div", { style: hintStyle }, "终审拍=agg 交稿前额外跑一路「单旗舰直出终稿」。未启用时行为与常规 MoA 完全一致(零开销)。"),
+						),
+						React.createElement("label", null, " settle_ms ", React.createElement("input", { value: tgt.settle_ms, placeholder: "2000", onChange: (e) => setTgtRaw({ settle_ms: e.target.value }), style: Object.assign({}, inputStyle, { width: "66px" }) })),
 							React.createElement("label", null, " ref max_tokens ", React.createElement("input", { value: tgt.reference_max_tokens, placeholder: "(默认)", onChange: (e) => setTgtRaw({ reference_max_tokens: e.target.value }), style: Object.assign({}, inputStyle, { width: "76px" }) })),
 							React.createElement("label", null, " ", React.createElement("input", { type: "checkbox", checked: tgt.debug, onChange: (e) => setTgtRaw({ debug: e.target.checked }) }), " debug"),
 						React.createElement("label", { title: "guidance 定点插入(v4.5.0, 推荐保持开启): 把预演记录钉在【产出它的那一步】的位置, 而非每步末尾追加。 为什么重要: provider 缓存是「最长公共前缀」匹配 —— 尾随形态下预演记录落在请求末尾, 下一轮不在同一位置 ⇒ 公共前缀只到拍点历史 ⇒ 预演记录每步重新计费; 定点形态 [拍点历史][预演] 逐字节稳定 ⇒ 整段命中, 每步只付新增量。 实测(2026-11-05 冻结步对齐 trace): 尾随期未缓存均值 3,308 tok → 定点期 1,931 tok(同会话 -36%), 命中率 p50 99.15%。 对【全部 cadence 档】生效: user_turn / per_iteration / every_n / tiered。 关闭=回到改造前行为(预演记录每步重付, 且模型每步都收到一份尾随预演, 读起来像最新指令)。", style: { marginLeft: "10px", color: (edit.guidanceAnchor === false ? "var(--dsh-error, #c46)" : "inherit"), fontWeight: (edit.guidanceAnchor === false ? "600" : "normal") } },
 							React.createElement("input", { type: "checkbox", checked: edit.guidanceAnchor !== false, onChange: (e) => upd({ guidanceAnchor: e.target.checked }) }), edit.guidanceAnchor === false ? " ⚠ guidance 定点插入(钉在拍点)【已关闭 — 预演记录将每步重新计费, 且模型每步都收到一份尾随预演(读起来像最新指令)。建议开启】" : " ✓ guidance 定点插入(钉在拍点)【已开启·推荐 — 预演记录钉在产出它的那一步, 冻结期间前缀缓存整段命中, 每步只付新增量; 对 user_turn/per_iteration/every_n/tiered 全部 cadence 档生效】")),
-												React.createElement("div", { style: hintStyle }, "cadence=重算频率(user_turn 同轮一次最省/per_iteration 每步/跳N步=扇出后跳 N 步再扇, user 输入轮天然重置/tiered·节拍=重模型每 m 步定调+flash 每 n 步巡检+非拍步冻结复用); settle_ms=打断后落袋宽限; max_tokens=参考路上限(thinking 模型留空); debug=详细日志。"),
+												React.createElement("div", { style: hintStyle }, "cadence=重算频率(user_turn 同轮一次最省/per_iteration 每步/跳N步(1..20)=每 N 个请求跑一次完整协作, 间隔内复用上次建议/tiered·节拍=重模型每 m 步定调+flash 每 n 步巡检+非拍步冻结复用); ⚠ 计数单位=被拦截的请求数(不是提问数); 每条新提问的第一步必扇(新问题会换缓存键), 缓存在 60 分钟内有效; settle_ms=打断后落袋宽限; max_tokens=参考路上限(thinking 模型留空); debug=详细日志。"),
 						(() => {
 							if (pv !== "agg") return null;
 							const short = (m) => String(m || "").split("@")[0].split("/").pop();
@@ -606,6 +695,10 @@ window.__ModuleLoader__.load({
 			 * 判据与 dock 一致: beat/lane 皆空=非节拍档(cadence 复用), 不显示(避免语义误导)。 */
 			const beatTagOf = (en) => {
 				if (!en) return null;
+				/* 终审轮优先: 终审拍**不压制**任何拍位(2026-12-07 删压制裁定)⇒ 该轮的定调/巡检
+				 * 照常发了, tr.beat/tr.lane 就是本轮真实拍位 ⇒ 照常显示「●定调/○巡检」;
+				 * 但「⚖终审」是本轮更重要的身份(该轮最终答复由终稿路产出)⇒ 终审优先。 */
+				if (en.kind === "final-review") return "⚖终审";
 				const b = en.beat, l = en.lane;
 				if (!b && !l) return null;
 				/* v4.4.0 审计修复(P3-5): lane 优先于 beat——lane 决定实际扇出阵容(host laneBase 按 (laneOverride||lane) 选
@@ -660,7 +753,7 @@ window.__ModuleLoader__.load({
 						React.createElement("button", { onClick: () => setView({ lv: 2, sid }), style: inputStyle }, "‹ 会话"),
 						React.createElement("span", null, "轮次 #" + (en.turnInSession != null ? en.turnInSession : en.seq) + " · " + fmtT(en.ts) + " · " + (en.mode || "?") + (en.recipe ? " · " + en.recipe : " · 直配") + (en.restored ? " · 回填" : "") + (en.archived ? " · 🗃" : "")),
 						beatTagOf(en) ? React.createElement("span", { style: beatTagStyle, title: "本轮拍位: 定调=重模型方向判断 / 巡检=轻模型执行校订 / 冻结=复用最近一拍" }, beatTagOf(en)) : null),
-					React.createElement("div", { style: hintStyle }, (en.kind === "cache" ? "⟲ 缓存复用轮(原文在对应 ▶ 融合轮)" + (en.cached ? " · 第" + (en.cached.entryCount || 0) + "次" + (en.cached.stale ? " +STALE" : "") : "") : "refs 并行咨询 → 聚合输出; 点卡片看 advisory 全文")),
+					React.createElement("div", { style: hintStyle }, (en.kind === "cache" ? "⟲ 缓存复用轮(原文在对应 ▶ 融合轮)" + (en.cached ? " · 第" + (en.cached.entryCount || 0) + "次" + (en.cached.stale ? " +STALE" : "") : "") : (en.kind === "final-review" ? "⚖ 终审轮(agg 出 v1 作素材 → 单旗舰 M4 直出终稿; 本轮只出终稿, v1 不外发)" : "refs 并行咨询 → 聚合输出; 点卡片看 advisory 全文"))),
 					(en.refs || []).map((r, i) => React.createElement("div", { key: "r" + i, style: { borderTop: "1px solid rgba(127,127,127,0.15)", padding: "6px 0" } },
 						React.createElement("div", { onClick: () => setExpanded(Object.assign({}, expanded, { [view.key + "#r" + i]: !expanded[view.key + "#r" + i] })), style: { cursor: "pointer", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", fontSize: "12px" } },
 							React.createElement("b", { style: { color: dotColor(r.status) } }, dot(r.status)), React.createElement("span", { fontWeight: 600 }, r.label || ("ref" + (i + 1))),
@@ -687,17 +780,34 @@ window.__ModuleLoader__.load({
 						React.createElement("span", null, "会话 " + shortSid(sid) + " · " + (g ? decodeWs(g.ws) + " · " + g.turns + " 轮 · " + [...g.recipes].join("/") : "?"))),
 					turns.length ? turns.map((en) => {
 						const key = String(en.seq) + (en.archived ? "a" : "");
-						return React.createElement("div", { key: key, onClick: () => setView({ lv: 3, sid: sid, key: key }), style: { borderTop: "1px solid rgba(127,127,127,0.15)", padding: "6px 0", cursor: "pointer", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", fontSize: "12px" } },
+						/* 【L2 正文预览 2026-12-07】L3 轮次详情有「▸ 全文」折叠, 但列表层只有模型名+耗时;
+						 * 用户拿到一条终审拍记录(⚖终审 / MiniMax-M4 116.6s)却读不到终稿内容, 只能去翻 trace。
+						 * 本处给列表层加行内展开: 点「▸ 正文」就地铺开各路正文; 预览容器 stopPropagation,
+						 * 避免选字/滚动时误触发行跳进 L3。 */
+						const pvKey = "L2#" + key;
+						const pvOpen = !!expanded[pvKey];
+						const bodyRefs = (en.refs || []).filter((r) => r && r.text);
+						return React.createElement("div", { key: key, style: { borderTop: "1px solid rgba(127,127,127,0.15)", padding: "6px 0" } }, React.createElement("div", { onClick: () => setView({ lv: 3, sid: sid, key: key }), style: { cursor: "pointer", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", fontSize: "12px" } },
 							React.createElement("span", { style: { fontVariantNumeric: "tabular-nums", opacity: 0.8 } }, "#" + (en.turnInSession != null ? en.turnInSession : en.seq) + " " + fmtT(en.ts)),
-							React.createElement("span", { fontWeight: 600 }, (en.kind === "cache" ? "⟲ 缓存复用" : "▶ 融合") + " · " + (en.mode || "?") + (en.recipe ? " · " + en.recipe : "")),
+							React.createElement("span", { fontWeight: 600 }, (en.kind === "cache" ? "⟲ 缓存复用" : (en.kind === "final-review" ? "⚖ 终审" : "▶ 融合")) + " · " + (en.mode || "?") + (en.recipe ? " · " + en.recipe : "")),
 						beatTagOf(en) ? React.createElement("span", { style: beatTagStyle, title: "本轮拍位(定调/巡检/冻结)" }, beatTagOf(en)) : null,
 							React.createElement("span", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
 								(en.refs || []).map((r, i) => React.createElement("span", { key: "s" + i },
 									React.createElement("b", { style: { color: dotColor(r.status) } }, dot(r.status)), " ",
 									String(r.label || "?").split("/").pop() + (r.status === "running" ? "…" : " " + fmtMs(r.ms))))),
 							en.agg ? React.createElement("span", null, React.createElement("b", { style: { color: dotColor(en.agg.status) } }, dot(en.agg.status)), " agg " + String(en.agg.model || "?").split("/").pop()) : null,
+							bodyRefs.length ? React.createElement("span", {
+								onClick: (ev) => { try { ev.stopPropagation(); } catch { /* noop */ } setExpanded(Object.assign({}, expanded, { [pvKey]: !expanded[pvKey] })); },
+								style: { opacity: 0.65, cursor: "pointer", border: "1px solid rgba(127,127,127,0.3)", borderRadius: "3px", padding: "0 4px" },
+								title: "在本行就地展开各路正文(不进入轮次详情)"
+							}, pvOpen ? "▾ 正文" : "▸ 正文") : null,
 							en.restored ? React.createElement("span", { style: { opacity: 0.5 } }, "回填") : null,
-							en.archived ? React.createElement("span", { style: { opacity: 0.5 } }, "🗃") : null);
+							en.archived ? React.createElement("span", { style: { opacity: 0.5 } }, "🗃") : null),
+						pvOpen ? React.createElement("div", { onClick: (ev) => { try { ev.stopPropagation(); } catch { /* noop */ } }, style: { margin: "6px 0 2px 14px" } },
+							bodyRefs.map((r, i) => React.createElement("div", { key: "pv" + i, style: { marginBottom: "8px" } },
+								React.createElement("div", { style: { fontSize: "11px", opacity: 0.7, marginBottom: "2px" } },
+									(r.injection === "final_default" ? "⚖ 终稿 · " : "▸ refs · ") + String(r.label || "?").split("/").pop() + " · " + (r.chars || 0) + "字 · " + fmtMs(r.ms)),
+								React.createElement("pre", { style: { margin: "0", padding: "8px 10px", background: "rgba(127,127,127,0.1)", borderRadius: "4px", fontSize: "12px", whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: "320px", overflowY: "auto" } }, r.text)))) : null);
 					}) : React.createElement("div", { style: hintStyle }, "(该会话在当前视图无轮次)"));
 			}
 			/* ── L1: 会话列表(默认) ── */
@@ -822,8 +932,8 @@ window.__ModuleLoader__.load({
 			/* v4.4.0: 拍位徽标(定调/巡检/冻结)——拍位本只存宿主侧 trace, 投影层丢失致用户无从判断当前是定调拍还是巡检拍
 			 * (2026-11-03 用户实锤「没有相关的流程定义」)。编排词汇仅宿主面可见, 不进 guidance 文本。 */
 			/* v4.4.0 审计修复(P3-5): lane 优先于 beat——与轨迹面板 beatTagOf 同款判据(lane 决定实际扇出阵容) */
-			const beatTag = (snap.lane === "steering") ? "●定调" : (snap.lane === "patrol" ? "○巡检" : (snap.beat === "steering" ? "●定调" : (snap.beat === "patrol" ? "○巡检" : (snap.kind === "cache" ? "·冻结" : ""))));
-			const beatTagTitle = beatTag === "●定调" ? "定调拍(steering): 重模型方向判断" : (beatTag === "○巡检" ? "巡检拍(patrol): 轻模型执行校订" : "非拍步: 复用最近一拍的 guidance, 不重跑 refs");
+			const beatTag = (snap.kind === "final-review") ? "⚖终审" : (snap.lane === "steering") ? "●定调" : (snap.lane === "patrol" ? "○巡检" : (snap.beat === "steering" ? "●定调" : (snap.beat === "patrol" ? "○巡检" : (snap.kind === "cache" ? "·冻结" : ""))));
+			const beatTagTitle = beatTag === "●定调" ? "定调拍(steering): 重模型方向判断" : (beatTag === "○巡检" ? "巡检拍(patrol): 轻模型执行校订" : (beatTag === "⚖终审" ? "终审轮: 单旗舰预审 → 二次 agg 产出最终版(该轮定调/巡检被压制, 仅本轮)" : "非拍步: 复用最近一拍的 guidance, 不重跑 refs"));
 			const beatTagStyle = { fontSize: "12px", padding: "0 6px", borderRadius: "3px", border: "1px solid rgba(127,127,127,0.4)", opacity: 0.9 };
 			return React.createElement("div", { style: bar },
 				React.createElement("span", { style: { fontWeight: "bold" } }, (running ? "⏳ " : (snap.status === "failed" ? "✗ " : snap.status === "aborted" ? "⊘ " : "✓ ")) + "MoA · " + snap.mode + (snap.recipe ? "·" + snap.recipe : "")),
