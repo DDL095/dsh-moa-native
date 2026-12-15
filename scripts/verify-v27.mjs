@@ -8,8 +8,9 @@ import { homedir } from "node:os";
 import zlib from "node:zlib";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const host = readFileSync(join(root, "host.mjs"), "utf8");
-const client = readFileSync(join(root, "client.mjs"), "utf8");
+/* [2026-12-15] LF 归一: CRLF 工作副本下 UL_DEF 的 `};\n` 尾锚失配(W1.5 假红); 断言语义不变。 */
+const host = readFileSync(join(root, "host.mjs"), "utf8").replace(/\r\n/g, "\n");
+const client = readFileSync(join(root, "client.mjs"), "utf8").replace(/\r\n/g, "\n");
 let fails = 0;
 const ok = (c, m) => { console.log((c ? "PASS" : "FAIL") + " " + m); if (!c) fails++; };
 
@@ -130,7 +131,8 @@ ok(!/subagent_policy: "passthrough"/.test(client), "passthrough 序列化为省�
 
 /* ── 5. 发布管线锚点自检(双形态感知: DEV 源码=锚在位; 发布产物=断言已转换形状) ── */
 const UL_DEF = /\/\* ── W1\.5 用量归流[\s\S]*?const ulRun = \(info, fn\) => \{[\s\S]*?\};\n/;
-const UL_CALL = /await ulRun\(\{ sid: options\.sessionId \|\| null, note: "moa-native\/refs" \}, \(\) => (.+)\);/;
+/* [2026-12-15] 形态随功能扩展: refs(同步箭头)之外, agg 与 relay(2026-12-05/12-11 起)以 async 箭头复用同一归流入口 ⇒ 锚点纳入全部现役 note */
+const UL_CALL = /await ulRun\(\{ sid: options\.sessionId \|\| null, note: "moa-native\/(?:refs|agg|relay)" \}, (?:async )?\(\) => .+\);/;
 const ABS_DYN = /await import\("file:\/\/\/C:\/[^"]*dsh-typert-protocol\/lib\/index\.js"\)/;
 if (ABS_DYN.test(host)) {
 	ok(UL_DEF.test(host) && UL_CALL.test(host), "W1.5 剥离锚点可命中(导出脚本可用)");

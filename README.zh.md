@@ -52,6 +52,61 @@
 - **阵容落点**：重模型放 `cadence_tiered.steering`，flash 放 `cadence_tiered.patrol`（省略 = 沿用 `refs`）；节拍档下配方自己的 `refs` 只是巡检回落池；
 - **模型看不到节律本身**：拍位/拍型/失败/规模只存在于宿主侧（trace + 面板），注入文本零拍位词汇、零失败明示、零计数（块数仍是一阶投影，设计文档 §四 已诚实列明）。
 
+## relay 模式——串行换模型 + 跨模型 reasoning 交接
+
+**上面的并行模式买的是「广度」：多个模型同时思考同一步。relay 买的是「成本」：旗舰模型先深想几步，然后由廉价模型接手执行，而完整 reasoning 跨模型边界传递。**
+
+```jsonc
+"relay-M4轮换": {
+  "refs": [],
+  "aggregator": "minimax-cn-direct/MiniMax-M3.1-Flash@max",
+  "relay": {
+    "chain": [
+      { "model": "minimax-cn-direct/MiniMax-M4",        "turns": 3, "effort": "max" },
+      { "model": "minimax-cn-direct/MiniMax-M3.1-Flash", "turns": 8, "effort": "max" }
+    ],
+    "passReasoning": true
+  }
+}
+```
+
+- **单一 MiniMax（`minimax-cn-direct`）的 `openai-responses`（OpenAI Responses API）接口模式**——两段同属一个 provider、同一个 `api: openai-responses`（baseURL `https://api.minimaxi.com/v1`），正是「跨模型 reasoning 原生沿袭」的适用形态。`relayFlattenReasoning` 只在**同 provider + 同 api** 的换模型时保留 reasoning（需携带 Responses API 的加密推理 `encrypted_content`）；跨 provider 或换接口协议只能压平成文本。该沿袭依赖 pi-ai 的 `transform-messages.js` 补丁——**修订 pi-ai 的引导文件**：[docs/RELAY-DSH-PATCH.md](docs/RELAY-DSH-PATCH.md)。
+- **不扇出 refs**——relay 配方每步只跑一个模型，按 `off = 步序 % 周期`（`周期 = Σ turns`）在 `chain` 里轮换；
+- **每条真实用户消息都让步序归零**（只有 `source.kind === "user"` 的消息算——goal 自续轮与注入快照不归零），所以每一轮都从旗舰段起步；
+- **reasoning 跨模型传递**：`relayFlattenReasoning` 在目标模型能接受时原生保留（同 provider + 同 api 且携带加密推理），否则压平成文本——**不截断、不摘要**；
+- **上限**：≤12 段、单段 ≤64 拍、周期总拍长 ≤256（超限 fail-loud）；
+- **日志**：`relay 第 <步> 步 → segN(<模型>@<effort>) 平移= 历史reasoning=<块数> 原生保留=<条数> 转text=<块数> 轮=<用户轮序号>`。
+- **节拍可观测**：dock 徽标与轨迹面板显示 `第N步·segX/Y·轮M`（新轮首拍附「新轮旗舰」标）；`live.json` 的 `entry.relay` 带 `{step, seg, segCount, turnSeq, reset}`，trace 条目带 `relay.reset`。
+
+### relay 与并行模式怎么选
+
+| | 并行（refs 扇出） | relay（串行轮换） |
+|---|---|---|
+| 每步 LLM 调用 | 1 个 aggregator + N 路 refs 并行 | **恰好 1 次** |
+| token 成本 | N 路全额上下文 | 单次调用，且廉价段占多数步 |
+| 买到什么 | 思考广度 / 跨家族复核 | 前期旗舰级思考 + 成本下降 |
+| **subagent 行为** | 受 `subagent_policy` 门控（默认 `passthrough` → 直转 aggregator，零 refs） | 由 **`relay.subagent`** 决定（默认 `inherit` → 沿袭 relay 链）；`subagent_policy` 不生效 |
+| **subagent 计拍** | 不适用 | `inherit`：每个子代理有自己的 `sessionId`，**独立从第 1 段起步**，不与主会话共享节拍 |
+
+**`relay.subagent` —— 子代理档位**（2026-12-14），独立于 `subagent_policy`：**`inherit`**（默认）——子代理沿袭整条 relay 链，按自身 session 从 seg1 独立计步；**`segment:N`**——固定用 chain 第 N 段的模型+effort（不轮换、不消耗计步）；**`recipe:<name>`**——子代理改走另一个 relay 配方的整条链（如 `recipe:relay-Qwen轮换`；目标须存在且带非空 chain，不递归解析）。`relay.subagent` 写错只降级为 `inherit` 并给配置警告（只有 `chain` 非法才整条忽略）；`cheapest` 已下线（仍可解析，面板不再提供）。
+
+**为什么 `subagent_policy` 不生效**：relay 的存在意义就是省额度，而这个节省在子代理里同样成立——子代理继承 relay 路由（省略 `provider`/`model`）就得到同样的成本画像。relay 配方的门控判定**排在主/子判定之前**，所以 `subagent_policy` 对它不生效。
+
+### ⚠️ relay 需要给 DSH 的一个依赖打补丁
+
+**这是 relay 唯一触碰的 DSH 侧模块**，也是「relay 能跑」与「reasoning 完整交接」的分界线：
+
+| | |
+|---|---|
+| 文件 | `@earendil-works/pi-ai` → `dist/api/transform-messages.js` |
+| 大小 | 32 行补丁，单个 hunk |
+| 补丁 | `patches/pi-ai-cross-model-ec.patch` |
+| 应用脚本 | `node scripts/apply-pi-ai-relay-patch.mjs`（幂等，锚点 A=1 B=1） |
+| 作用 | 允许 reasoning 块在**同 provider + 同 api 的换模型**时保留（前提是携带 Responses API 加密推理） |
+| 不打补丁 | **relay 会被拒绝**（`RELAY_PREFLIGHT_FAILED`）：启用闸门是 fail-closed。先跑 `apply-pi-ai-relay-patch.mjs --apply` 再重启 dsh web。（只有显式设 `relayPreflight: false` 才会退回旧的压平文本降级模式） |
+
+补丁改的是**上游 npm 包**，所以**任何 DSH / pi-ai 升级都会让它失效**——升级后重跑应用脚本。完整说明、验证步骤与回滚：**[docs/RELAY-DSH-PATCH.md](docs/RELAY-DSH-PATCH.md)**。
+
 ## 安装
 
 ```bash

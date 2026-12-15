@@ -1,0 +1,152 @@
+# RELAY-DSH-PATCH — relay 串行模式对 DSH 依赖模块的唯一修改
+
+> **一句话**：relay 模式**只改 DSH 依赖链上的一个文件**（`pi-ai` 的 `transform-messages.js`），32 行、单个 hunk。
+> 不打这个补丁 relay **仍能跑**，但跨模型 reasoning 会退化成压平文本——这是「能跑」与「思考完整交接」的分界线。
+>
+> 生成时间：2026-12-14 10:50 北京 · 维护者：lead
+
+---
+
+## 一、为什么必须改（根因）
+
+pi-ai 的 `transform-messages.js` 有一条上游规则：
+
+> **Thinking from another model is dropped.** Signatures and encrypted reasoning are only valid for the model that produced them, and sending readable thinking as plain text makes the new model treat it as part of the visible reply.
+
+上游用 `isSameModel` 判定——**provider、api、model 三者全等才保留 thinking**。
+
+而 relay 的本质就是**同 provider + 同 api 下换 model**（如 `MiniMax-M4` → `MiniMax-M3.1-Flash`）。按上游规则，这种情况下 thinking 会被整块丢弃，relay 的「完整 reasoning 跨模型传递」就落空了。
+
+### 补丁改了什么
+
+在 `isSameModel` 旁新增 `isSameRoute`（只比 provider + api，不比 model），并给跨模型分支加一条**带守卫的放行**：
+
+```js
+// [dsh-relay-patch] 同一 provider+api 的跨模型路由(仅模型不同)仍可复用服务端加密推理(ec)
+const isSameRoute = assistantMsg.provider === model.provider &&
+    assistantMsg.api === model.api;
+```
+
+```js
+if (!isSameModel) {
+    // [dsh-relay-patch] 跨模型: 仅当同一 provider+api 且携带 Responses 的加密推理
+    // (reasoning item 内 encrypted_content 非空)时保留, 由服务端解密校验;
+    // 其他厂商/协议的签名跨模型无效, 仍按上游原逻辑丢弃。
+    if (!isSameRoute || !block.thinkingSignature) return [];
+    try {
+        const parsedSig = JSON.parse(block.thinkingSignature);
+        if (parsedSig && parsedSig.type === "reasoning" && parsedSig.encrypted_content)
+            return block;                       // ← 唯一放行点
+    }
+    catch (e) { /* 非 JSON 签名: 跨模型无效, 按丢弃处理 */ }
+    return [];
+}
+```
+
+### 三重守卫（为什么是安全的）
+
+| 守卫 | 作用 |
+|---|---|
+| `isSameRoute` | 只放行**同 provider + 同 api** 的换模型；跨厂商一律按上游原逻辑丢弃 |
+| `block.thinkingSignature` | 没有签名的 thinking 块不放行（签名是服务端加密推理的载体） |
+| `parsedSig.encrypted_content` 非空 | 只放行**Responses API 加密推理**；`JSON.parse` 失败静默丢弃 |
+
+**其余厂商/协议的签名跨模型无效，仍走上游原逻辑丢弃** —— 补丁不放大信任面。
+
+---
+
+## 二、资产清单
+
+| 资产 | 路径 | 说明 |
+|---|---|---|
+| 补丁本体 | `moa-native/patches/pi-ai-cross-model-ec.patch` | 32 行，单 hunk |
+| 应用脚本 | `moa-native/scripts/apply-pi-ai-relay-patch.mjs` | 幂等，锚点 A=1 B=1 |
+| 目标文件 | `…/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js` | 运行位 |
+| 运行位备份 | `transform-messages.js.bak-dsh-relay-<时间戳>` | 由应用脚本生成 |
+
+**源码定位**：`host.mjs` 侧配套逻辑是 `relayFlattenReasoning`（L1016-1095），三段判定：
+
+1. **同模型**（`rr.provider === tp && rr.model === tm`）⇒ `keepNative` 整条保留
+2. **跨模型 + 同 provider + `piAiEcPatchPresent()`** ⇒ 逐块带 ec 原生保留（R-6/R-7）
+3. **其余**（无 ec 块 / 补丁不在位 / source 缺失）⇒ 压平成无标签纯文本（**fail-safe，不会报错**）
+
+> ⚠️ **第 2 条依赖补丁在位**。`piAiEcPatchPresent()` 探测不到补丁时自动走第 3 条 —— 这就是「不打补丁也能跑」的实现。
+
+---
+
+## 三、应用与验证
+
+```bash
+# 应用（幂等，可重复执行）
+node scripts/apply-pi-ai-relay-patch.mjs
+
+# 验证 1：标记在位
+grep -n "dsh-relay-patch" \
+  "$APPDATA/npm/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js"
+# 期望：第 90 行与第 99 行附近各一处 [dsh-relay-patch]
+
+# 验证 2：relay 跑起来看日志
+# 切到 Flash 段那一拍应出现「原生保留=N条 转text=0块」（ec 沿袭生效）
+# 若出现「转text=N块」且 Native 保留为 0 ⇒ 补丁未生效或被升级覆盖
+```
+
+**日志判读**：
+
+| 现象 | 含义 |
+|---|---|
+| `原生保留=N条 转text=0块` | 补丁在位，跨模型 reasoning 沿袭成功 ✅ |
+| `原生保留=0条 转text=N块` | 补丁不在位或跨厂商（跨厂商本来就只能压平） |
+| `转text=0块` 但计数不随步数增长 | 异常，需查 `relayFlattenReasoning` |
+
+---
+
+## 四、升级失效与重放
+
+**改的是上游 npm 包 ⇒ 升级 pi-ai / DSH 即失效。**
+
+### 升级后必做
+
+1. 升级完成后**重跑** `node scripts/apply-pi-ai-relay-patch.mjs`
+2. 若脚本报锚点缺失（上游改了 `transform-messages.js` 结构）：
+   - 用新的运行位文件重新生成补丁（`diff -u` 原版 vs 改动版）
+   - 核对**锚点是否仍唯一**（脚本依赖 A=1 B=1，即锚点在文件中只出现一次）
+   - 更新 `patches/pi-ai-cross-model-ec.patch`
+3. 重启后按 §三 验证 2 检查日志
+
+### 版本兼容史
+
+| pi-ai | 状态 |
+|---|---|
+| 1.7.0 | 首次打补丁（2026-12-12 19:40） |
+| **1.10.0**（随 DSH 0.3.0-rc.1） | **已重放**（备份时间戳 `20261213001359`）；补丁标记在位；跨模型 reasoning 沿袭已实测 working |
+| **1.10.0**（随 DSH 0.3.0-rc.2） | **已重放**（备份时间戳 `20261214140824`）；补丁标记在位（`[dsh-relay-patch]` ×2） |
+
+### 回滚
+
+```bash
+# 恢复未打补丁的原版
+cp transform-messages.js.bak-dsh-relay-<时间戳> transform-messages.js
+```
+
+回滚后**relay 会被启用闸门拒绝**(`RELAY_PREFLIGHT_FAILED`，fail-closed)；只有在配置里显式设 `relayPreflight: false` 才会退回旧的「压平文本」降级模式。
+
+---
+
+## 五、与其他机制的关系
+
+| 机制 | 与本补丁的关系 |
+|---|---|
+| **R-7 块级 ec 放行** | 同一处逻辑的块级细化 |
+| **R-8 真路由标注** | `relayFlattenReasoning` 保留 `replayState.response` 真路由——否则伪 provider `moa-native` 被 `forAdapter` 剥掉 `replayState` ⇒ pi-ai 判为 foreign ⇒ thinking/ec 全丢。**与本补丁互补，两处都要在位** |
+| **KV 缓存分桶** | **无关**。本补丁传的是**推理内容（ec）**，不是共享 KV 缓存。MiniMax 缓存按模型分桶、跨模型不共享（`cache-bucket-test.mjs` 两次确证） |
+
+> ⚠️ **易混边界**：`ec` 跨模型沿袭 = 推理内容传递；KV 缓存 = 前缀复用。**两者是不同机制，勿混为一谈**。
+
+---
+
+## 六、发布时的注意事项
+
+1. **补丁需用户自己应用** —— 用户装了 `dsh-moa-native` 后必须自己跑一次 `apply-pi-ai-relay-patch.mjs`，否则 relay 会被启用闸门拒绝（fail-closed，不静默降级）。详见 ec）
+2. **README 需明示** —— 已在 `release/README.md` / `README.zh.md` 的 relay 章节写明
+3. **升级文档需提醒** —— 每次 DSH/pi-ai 升级后重放
+4. **本文件随包发布** —— 路径 `docs/RELAY-DSH-PATCH.md`

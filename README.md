@@ -59,6 +59,61 @@ Full part-by-part, parameter-by-parameter walkthrough: [architecture.svg](docs/a
 - **Where the rosters live**: `cadence_tiered.steering` (the heavy models) and `cadence_tiered.patrol` (the flash models — omit it to keep patrol following `refs`); under the tiered cadence a recipe's own `refs` are just the patrol fallback pool;
 - **The model never sees the rhythm itself**: beat vocabulary, failures and scale stay host-side (trace + console only) — the injected text carries no beat words, no failure notices and no counts (block *count* remains a first-order proxy, as the design doc states honestly).
 
+## Relay mode — serial model rotation with cross-model reasoning carry-over
+
+**The parallel mode above is about breadth: several models think about the same step. Relay mode is about cost: one model thinks hard for the first few steps, then a cheaper model executes the rest — and the full reasoning carries across the model boundary.**
+
+```jsonc
+"relay-M4轮换": {
+  "refs": [],
+  "aggregator": "minimax-cn-direct/MiniMax-M3.1-Flash@max",
+  "relay": {
+    "chain": [
+      { "model": "minimax-cn-direct/MiniMax-M4",        "turns": 3, "effort": "max" },
+      { "model": "minimax-cn-direct/MiniMax-M3.1-Flash", "turns": 8, "effort": "max" }
+    ],
+    "passReasoning": true
+  }
+}
+```
+
+- **A single-provider MiniMax (`minimax-cn-direct`) `openai-responses` (OpenAI Responses API) setup** — both segments share one provider and the same `api: openai-responses` (baseURL `https://api.minimaxi.com/v1`): the exact shape where cross-model reasoning carries over natively. `relayFlattenReasoning` keeps reasoning native only for a **same-provider + same-api** model change (with Responses-API encrypted reasoning, `encrypted_content`); across providers or API protocols it is flattened to text. This carry-over depends on the pi-ai `transform-messages.js` patch — the pi-ai revision guide: [docs/RELAY-DSH-PATCH.md](docs/RELAY-DSH-PATCH.md).
+- **No ref fan-out** — a relay recipe runs exactly one model per step, rotating through `chain` by `off = step % period` (`period = Σ turns`);
+- **Step counter resets on every real user message** (only `source.kind === "user"` messages count — goal continuation rounds and injected snapshots do not reset), so every turn starts at the flagship segment;
+- **Reasoning carries across models**: `relayFlattenReasoning` keeps reasoning native when the target model accepts it (same provider + API, encrypted reasoning present), and flattens it to text otherwise — nothing is truncated or summarised;
+- **Limits**: ≤12 segments, ≤64 turns per segment, ≤256 turns per period (fail-loud when exceeded);
+- **Logs**: `relay 第 <step> 步 → segN(<model>@<effort>) 平移= 历史reasoning=<blocks> 原生保留=<messages> 转text=<blocks> 轮=<turnSeq>` — `step` is the session-wide counter, `轮` is the user-turn sequence.
+- **Beat observability**: the dock badge and the trace panel show `第N步·segX/Y·轮M` (a new-turn first beat is tagged 新轮旗舰); `live.json` `entry.relay` carries `{step, seg, segCount, turnSeq, reset}` and trace entries carry `relay.reset`.
+
+### Relay vs. parallel mode — pick by intent
+
+| | Parallel (refs fan-out) | Relay (serial rotation) |
+|---|---|---|
+| LLM calls per step | 1 aggregator + N refs in parallel | exactly 1 |
+| Token cost | N full-context ref calls | one call, and the cheap segment takes most steps |
+| What you buy | breadth of thought / cross-family review | cost reduction with flagship-grade thinking up front |
+| Subagent behaviour | gated by `subagent_policy` (default `passthrough` → straight to aggregator, zero refs) | governed by **`relay.subagent`** (default `inherit` → follows the relay chain); `subagent_policy` does not apply |
+| Subagent step counting | n/a | `inherit`: each subagent has its own `sessionId`, so **it restarts from segment 1 independently** — no shared cadence with the main session |
+
+**`relay.subagent` — the sub-agent tier** (2026-12-14), independent of `subagent_policy`: **`inherit`** (default) — the sub-agent walks the same chain, independently from segment 1 on its own session counter; **`segment:N`** — pin the sub-agent to segment N's model and effort (no rotation, no counter consumption); **`recipe:<name>`** — route the sub-agent through another relay recipe's chain (e.g. `recipe:relay-Qwen轮换`; the target must exist and carry a non-empty relay chain, no recursive resolution). An invalid `relay.subagent` value degrades to `inherit` with a config warning (only an invalid `chain` drops the whole relay); `cheapest` is retired (still parses, no longer offered).
+
+**Why `subagent_policy` does not apply here**: relay exists to save quota, and that saving holds inside subagents too — a subagent that inherits the relay route (by omitting `provider`/`model`) gets the same cost profile. The gate check for relay recipes sits *before* the main/subagent origin check, so `subagent_policy` does not apply.
+
+### ⚠️ Relay requires one patch to a DSH dependency
+
+**This is the only DSH-side module the relay feature touches**, and it is what separates "relay works" from "relay works with reasoning intact":
+
+| | |
+|---|---|
+| File | `@earendil-works/pi-ai` → `dist/api/transform-messages.js` |
+| Size | 32-line patch, one hunk |
+| Patch | `patches/pi-ai-cross-model-ec.patch` |
+| Applier | `node scripts/apply-pi-ai-relay-patch.mjs` (idempotent, anchors A=1 B=1) |
+| Effect | allows a reasoning block to survive a **same-provider + same-API model change** when it carries Responses-API encrypted reasoning |
+| Without it | **relay is refused** (`RELAY_PREFLIGHT_FAILED`): the enable gate is fail-closed. Run `apply-pi-ai-relay-patch.mjs --apply`, then restart dsh web. (Only if you explicitly set `relayPreflight: false` does relay run in the legacy flattened-text fallback.) |
+
+The patch modifies an **upstream npm package**, so **any DSH / pi-ai upgrade invalidates it** — re-run the applier after upgrading. Full details, verification steps and rollback: **[docs/RELAY-DSH-PATCH.md](docs/RELAY-DSH-PATCH.md)**.
+
 ## Install
 
 ```bash

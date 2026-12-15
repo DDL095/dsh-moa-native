@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.7.3 (2026-12-14)
+
+The relay release: cross-model reasoning relay becomes a first-class, gated feature.
+
+### Added
+- **relay chain mode** — a recipe can declare `relay.chain` (ordered segments, each `{model, turns, effort}`); the execution model rotates by segment while the full reasoning history is carried across models. Segments may come from different providers. Limits: ≤12 segments, ≤64 turns per segment (clamped), ≤256 turns total (fail-loud).
+- **`relay.subagent`** — sub-agent routing under a relay recipe, independent of the concurrency-mode `subagent_policy` (which governs refs fan-out and has no meaning for relay):
+  - `inherit` (default) — the sub-agent walks the same chain, independently from segment 1 on its own session counter.
+  - `segment:N` — pin the sub-agent to segment N's model and effort; no rotation, no counter consumption.
+  - `recipe:<name>` — route the sub-agent through another relay recipe's chain (e.g. main chain M4DS, sub-agents on Qwen). Target must exist and carry a non-empty relay chain; no recursive resolution (loop-safe).
+- **relay enable gate (`relayPreflight`, fail-closed)** — before entering the relay branch the plugin checks: (a) the pi-ai `transform-messages.js` patch is applied (`[dsh-relay-patch]` marker), (b) the chain configuration is valid, (c) a `recipe` sub-agent target is valid. Any failure refuses to enter relay with `RELAY_PREFLIGHT_FAILED` and prints the exact remediation steps. This is deliberate: without the patch, retained thinking blocks are dropped by pi-ai, so reasoning is lost and the failure is nearly impossible to attribute — worse than not using relay at all. Escape hatch: top-level `"relayPreflight": false` skips only the patch check (not recommended).
+- **relay beat observability (2026-12-14)** — the dock badge and the trace panel show `第N步·segX/Y·轮M` (a new-turn first beat is tagged 新轮旗舰); `/moa-native/live.json` `entry.relay` carries `{step, seg, segCount, turnSeq, reset}` and trace entries carry `relay.reset`. The turn boundary is a real user message only (`source.kind === "user"`): goal continuation rounds and injected snapshots do not reset the step counter.
+
+### Changed
+- `cheapest` sub-agent mode retired (automatic selection was unnecessary); existing configs still parse, the UI no longer offers it.
+- Settings panel: the concurrency-mode "subagent gate" block is hidden while a relay chain is enabled (the two flows are mutually exclusive) and is rendered in its own framed box otherwise. Relay panel gains the sub-agent routing selector and a summary tag (`· 子代=段N` / `· 子代=<recipe>`).
+
+### Fixed
+- `verify-relay-chain.mjs` / `verify-relay-beat.mjs` extraction regexes updated for `relayPickAgg`'s new `pin` parameter (26/26 and 19/19 pass).
+- Release export now ships `patches/pi-ai-cross-model-ec.patch` and `scripts/apply-pi-ai-relay-patch.mjs` — without them an installed copy could never satisfy the relay gate. `engines.dsh` widened to `>=0.2.1-rc.3 <0.4.0-0`.
+
 ## 4.7.2 (2026-12-08)
 
 The publishing-hygiene release: no behaviour change in the MoA pipeline itself. This build closes the gap between the development source and the published artefact, and fixes two packaging defects that made published bytes non-reproducible.
