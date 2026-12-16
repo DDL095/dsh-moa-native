@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.7.4 (2026-12-16)
+
+The round-2 review fixes: panel save-contract round-trip, relay metadata consistency, write-path integrity, plus doc/packaging alignment.
+
+### Fixed
+- **Panel save contract (W1)**: the panel's read → edit → save → host-load round trip no longer drops fields and clearing now works — clearing sends `null` (the host deletes a key only for `null`), `settle_ms=0` saves, `refs.kind` / `refs.effort` and top-level `inputModalities` survive the round trip, unknown recipe keys are preserved, and an explicit `refs: []` no longer falls back to the built-in four refs.
+- **Relay metadata (W4)**: relay-mode advertised modalities and context window now follow the active relay chain; the guidance cache key includes the full configuration inputs.
+- **Write-path integrity (W5)**: config/trace writes are atomic (tmp + rename); gateBypass passes `purpose`; the eval `?run=` path is constrained to a validated run directory.
+- **Docs and packaging (W6)**: documentation and release artefacts aligned; session-related logs carry the `[sid=]` marker.
+
 ## 4.7.3 (2026-12-14)
 
 The relay release: cross-model reasoning relay becomes a first-class, gated feature.

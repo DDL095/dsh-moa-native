@@ -27,8 +27,8 @@ A single model has blind spots. In long sessions you want a few models reviewing
 user message ──► refs consulted in parallel (private drafts, mutually unaware)
                       │
                       ▼
-                guidance injected as a trailing message (never pollutes session
-                history, never breaks KV prefix caching)
+                guidance anchored at the beat message (default; guidance_anchor:false
+                → trailing) — never pollutes session history, never breaks KV prefix caching
                       │
                       ▼
                 aggregator (acting model) executes with full tooling ──► reply
@@ -80,8 +80,8 @@ Full part-by-part, parameter-by-parameter walkthrough: [architecture.svg](docs/a
 - **A single-provider MiniMax (`minimax-cn-direct`) `openai-responses` (OpenAI Responses API) setup** — both segments share one provider and the same `api: openai-responses` (baseURL `https://api.minimaxi.com/v1`): the exact shape where cross-model reasoning carries over natively. `relayFlattenReasoning` keeps reasoning native only for a **same-provider + same-api** model change (with Responses-API encrypted reasoning, `encrypted_content`); across providers or API protocols it is flattened to text. This carry-over depends on the pi-ai `transform-messages.js` patch — the pi-ai revision guide: [docs/RELAY-DSH-PATCH.md](docs/RELAY-DSH-PATCH.md).
 - **No ref fan-out** — a relay recipe runs exactly one model per step, rotating through `chain` by `off = step % period` (`period = Σ turns`);
 - **Step counter resets on every real user message** (only `source.kind === "user"` messages count — goal continuation rounds and injected snapshots do not reset), so every turn starts at the flagship segment;
-- **Reasoning carries across models**: `relayFlattenReasoning` keeps reasoning native when the target model accepts it (same provider + API, encrypted reasoning present), and flattens it to text otherwise — nothing is truncated or summarised;
-- **Limits**: ≤12 segments, ≤64 turns per segment, ≤256 turns per period (fail-loud when exceeded);
+- **Reasoning carries across models**: `relayFlattenReasoning` keeps reasoning native when the target model accepts it (same provider + API, encrypted reasoning present), and flattens it to text otherwise — nothing is truncated or summarised. That no-truncation statement describes the `passReasoning` (default true) path; with `passReasoning:false` the flatten step is skipped and messages are sent as-is — an existing reasoning block is not force-stripped and may still travel;
+- **Limits**: >12 segments or >256 turns per period are rejected fail-loud; per-segment `turns` is **clamped** to 1–64 (<1 becomes 1, >64 becomes 64) — not an error;
 - **Logs**: `relay 第 <step> 步 → segN(<model>@<effort>) 平移= 历史reasoning=<blocks> 原生保留=<messages> 转text=<blocks> 轮=<turnSeq>` — `step` is the session-wide counter, `轮` is the user-turn sequence.
 - **Beat observability**: the dock badge and the trace panel show `第N步·segX/Y·轮M` (a new-turn first beat is tagged 新轮旗舰); `live.json` `entry.relay` carries `{step, seg, segCount, turnSeq, reset}` and trace entries carry `relay.reset`.
 
@@ -95,7 +95,7 @@ Full part-by-part, parameter-by-parameter walkthrough: [architecture.svg](docs/a
 | Subagent behaviour | gated by `subagent_policy` (default `passthrough` → straight to aggregator, zero refs) | governed by **`relay.subagent`** (default `inherit` → follows the relay chain); `subagent_policy` does not apply |
 | Subagent step counting | n/a | `inherit`: each subagent has its own `sessionId`, so **it restarts from segment 1 independently** — no shared cadence with the main session |
 
-**`relay.subagent` — the sub-agent tier** (2026-12-14), independent of `subagent_policy`: **`inherit`** (default) — the sub-agent walks the same chain, independently from segment 1 on its own session counter; **`segment:N`** — pin the sub-agent to segment N's model and effort (no rotation, no counter consumption); **`recipe:<name>`** — route the sub-agent through another relay recipe's chain (e.g. `recipe:relay-Qwen轮换`; the target must exist and carry a non-empty relay chain, no recursive resolution). An invalid `relay.subagent` value degrades to `inherit` with a config warning (only an invalid `chain` drops the whole relay); `cheapest` is retired (still parses, no longer offered).
+**`relay.subagent` — the sub-agent tier** (2026-12-14), independent of `subagent_policy`: **`inherit`** (default) — the sub-agent walks the same chain, independently from segment 1 on its own session counter; **`segment:N`** — pin the sub-agent to segment N's model and effort (no rotation, no counter consumption); **`recipe:<name>`** — route the sub-agent through another relay recipe's chain (e.g. `recipe:relay-Qwen轮换`; the target must exist and carry a non-empty relay chain, no recursive resolution). `relayChainNormalize` rejects an invalid `relay.subagent` fail-loud; at recipe load the subagent field alone is retried without `subagent` — a valid chain is kept and the tier degrades to `inherit` with a config warning (only an invalid `chain` drops the whole relay). `cheapest` is retired (still parses, no longer offered).
 
 **Why `subagent_policy` does not apply here**: relay exists to save quota, and that saving holds inside subagents too — a subagent that inherits the relay route (by omitting `provider`/`model`) gets the same cost profile. The gate check for relay recipes sits *before* the main/subagent origin check, so `subagent_policy` does not apply.
 
@@ -120,6 +120,8 @@ The patch modifies an **upstream npm package**, so **any DSH / pi-ai upgrade inv
 dsh plugin --profile web add dsh-moa-native
 ```
 
+> ⚠ **npm notice** — the npm registry's `latest` may lag behind this README; this README documents the source-repo 4.7.4. If the command above installs an older version, use the GitHub Release tarball `dsh-moa-native-4.7.4.tgz` (or a source checkout) and install from that path.
+
 Restart the instance and refresh the browser. The config file lives at `<DSH_HOME>/profiles/<profile>/moa-native.config.json` — each profile keeps its own lineup (per-profile isolation since v4.5.3; earlier releases always read the `web` profile's file, so a Desktop-profile panel could overwrite your web config).
 
 ## Quick start
@@ -140,7 +142,7 @@ Restart the instance and refresh the browser. The config file lives at `<DSH_HOM
 - **F · full mirror** *(default)* — references see exactly what the acting model sees; KV prefix cache hit rates above 90%. **Costs the most**: every reference route bills the full system + tools + history on every beat, so the input spend scales with conversation length. The recommended lineup (F + blank-injection flash refs + tiered cadence + anchored guidance) exists precisely to keep this bill low — flash-tier refs, frozen reuse between beats, −36% uncached tokens vs the trailing form.
 - **R · trimmed view** — Hermes-style tool-result trimming; drops the system prompt, folds tool results. The economy lane. Its overall window is **per-model dynamic** (4.5.2): each route's budget comes from its own registered context window — `(window × 0.9 − 8192) × 1.5` chars, the whole fleet flying on the minimum, so a 64k ref tightens the view and a 1M ref sees more. Tool results truncate at Hermes' own 4,000 chars (`ref_tool_result_budget`); `ref_input_char_budget`, when set, caps the dynamic budget. Unknown windows ride the conservative 128k baseline (warned once; fill `contextWindow` in `DSH-MoA-model-registry.json` to enable exact adaptation).
 
-**Subagent gating** — MoA applies to the main session by default; subagent sessions pass straight through the aggregator, with an optional every-N-steps upgrade. Design rationale: [SUBAGENT-GATING-DESIGN.md](docs/SUBAGENT-GATING-DESIGN.md).
+**Subagent gating** — `subagent_policy` has five states: `passthrough` (default — subagent sessions pass straight through the aggregator, zero refs), `{every_n: N}` (every Nth subagent request gets a full fan-out), `full` (subagent sessions get the same full fan-out as the main session), `replica` (the subagent runs the full engine at its own cadence), and `{mode:"beat", lane:"patrol"|"steering", every:N}` (a single-lane beat every N steps). Design rationale: [SUBAGENT-GATING-DESIGN.md](docs/SUBAGENT-GATING-DESIGN.md).
 
 **Run traces** — four-level drill-down: sessions (workspace-isolated) → turns → per-model cards → full advisory text. Cold-start backfill from daily zstd archives; **inputs are never persisted**.
 

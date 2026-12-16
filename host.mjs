@@ -246,7 +246,7 @@ function traceArchiveLine(entry) {
 		let text = "";
 		try { text = zstdDecompressSync(readFileSync(f)).toString("utf8"); } catch { /* 新文件 */ }
 		text += JSON.stringify(entry) + String.fromCharCode(10);
-		const tmp = f + ".tmp";
+		const tmp = f + ".tmp-" + process.pid + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
 		writeFileSync(tmp, zstdCompressSync(Buffer.from(text, "utf8")));
 		renameSync(tmp, f);
 	} catch (e) { try { console.error("[moa-native] trace 归档失败(fail-safe): " + (e && e.message)); } catch { /* noop */ } }
@@ -306,7 +306,7 @@ function sessionOriginOf(sessionId) {
 			else if (h) { origin = "main"; suspect = false; }
 		}
 	} catch { /* 头不可读=不可判 */ }
-	if (suspect) console.warn("[moa-native] 会话归属不可判(" + sessionId + "): fail-closed 按 subagent 处置(门控生效); 若为主会话误判请检查 sessions 目录形态");
+	if (suspect) log(null, "warn", "会话归属不可判(" + sessionId + "): fail-closed 按 subagent 处置(门控生效); 若为主会话误判请检查 sessions 目录形态", sessionId);
 	if (sessionOriginCache.size >= 1024) sessionOriginCache.clear(); /* 简单防膨胀 */
 	sessionOriginCache.set(sessionId, origin);
 	return origin;
@@ -367,7 +367,7 @@ function traceRestore() {
 				if (!/^trace-\d{8}\.jsonl\.zstd$/.test(f)) continue;
 				try { total += zstdDecompressSync(readFileSync(join(TRACE_DIR, f))).toString("utf8").split("\n").filter((l) => l.trim()).length; } catch { /* 单文件损坏跳过 */ }
 			}
-			try { mkdirSync(TRACE_DIR, { recursive: true }); writeFileSync(join(TRACE_DIR, TRACE_COUNTER_FILE), String(total)); } catch { /* noop */ }
+			try { mkdirSync(TRACE_DIR, { recursive: true }); moaAtomicWrite(join(TRACE_DIR, TRACE_COUNTER_FILE), String(total)); } catch { /* noop */ }
 		}
 		totalTurns = total;
 		if (total) console.log("[moa-native] 累计: 全部归档共 " + total + " 轮(计数文件)");
@@ -473,7 +473,7 @@ function traceFinish(entry, status) {
 		try { if (entry.sessionId && !entry.ws) { const w = wsOf(entry.sessionId); if (w) entry.ws = w; } } catch { /* noop */ }
 		traceArchiveLine(entry);
 		totalTurns++;
-		try { writeFileSync(join(TRACE_DIR, TRACE_COUNTER_FILE), String(totalTurns)); } catch { /* fail-safe: 计数落盘失败不阻断 */ }
+		try { moaAtomicWrite(join(TRACE_DIR, TRACE_COUNTER_FILE), String(totalTurns)); } catch { /* fail-safe: 计数落盘失败不阻断 */ }
 	}
 }
 
@@ -925,7 +925,7 @@ function loadConfig() {
 		aggregator: typeof j.aggregator === "string" && j.aggregator ? j.aggregator : "zai-coding-cn/glm-5.3-Flash@max",
 		/* 2026-10-24 14:00 用户定稿默认阵容: 四路 flash ref(任一路故障不影响其余——fail-loud 并行),
 		 * 全部最高思考档(ds=max / qwen=xhigh 最高档 / glm=max / m3.1=max); agg=glm-5.3-Flash@max */
-		refs: (Array.isArray(j.refs) && j.refs.filter(okRef).length) ? j.refs.filter(okRef) : [
+		refs: Array.isArray(j.refs) ? j.refs.filter(okRef) : [ /* [2026-12-16 二轮修 P2-12] 显式 refs:[]=显式零阵容(直走 aggregator); 只有键缺失才用默认四路 */
 			"qwen-token-plan-openai/qwen3.8-flash@xhigh",
 			"minimax-cn-direct/MiniMax-M3.1-Flash@max",
 			"zai-coding-cn/glm-5.3-Flash@max",
@@ -1196,7 +1196,7 @@ function relayTagEscapeProbe(messages, a, pick, cfg, sid) {
 		if (tagCount && cfg.debug) {
 			log(cfg, "info", "relay 历史残留标签: " + tagCount + " 块 reasoning 含 </reasoning> 类标签(去标签修复前的历史产物, 不再新增)", sid);
 		}
-	} catch (e) { console.error("[moa-native] relay 标签探针失败(fail-open): " + errText(e)); }
+	} catch (e) { log(cfg, "error", "relay 标签探针失败(fail-open): " + errText(e), sid); }
 }
 /* 轮界判定: 「最后一条真实 user 消息」的内容 hash + 它在会话内的真 user 序号。
  * 【为什么不能只用序号】压缩会裁掉历史真 user ⇒ 重算序号回退(如 3→1) ⇒ 只看序号会误判成新轮,
@@ -1360,9 +1360,9 @@ function checkedResolve(entry, slots, what) {
 	return { ok: r };
 }
 // M4.2 层4: refs 阵容的 disabled_models 告警(在 runRefs 解析处调用)
-function warnDisabledRefs(resolved, disabled, cfg) {
+function warnDisabledRefs(resolved, disabled, cfg, sid) {
 	if (!Array.isArray(disabled) || !disabled.length) return;
-	for (const r of resolved) if (disabled.includes(r.provider + "/" + r.model)) log(cfg, "error", "ref " + r.label + " 引用了已禁用模型 " + r.provider + "/" + r.model + "(disabled_models)——fail-loud 继续执行");
+	for (const r of resolved) if (disabled.includes(r.provider + "/" + r.model)) log(cfg, "error", "ref " + r.label + " 引用了已禁用模型 " + r.provider + "/" + r.model + "(disabled_models)——fail-loud 继续执行", sid);
 }
 
 // ── refs 裁剪器(Hermes _reference_messages 精确移植, 设计文档 §3.1) ──
@@ -1863,7 +1863,7 @@ function stripReasoningBlocks(messages) {
 	return { messages: out, changed };
 }
 const refRetrySleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
-async function callRefRetry(llm, ref, msgs, signal, maxTokens, settleMs, refOpts, retry) {
+async function callRefRetry(llm, ref, msgs, signal, maxTokens, settleMs, refOpts, retry) { const sidTag = (refOpts && refOpts.guardSession) ? "[sid=" + String(refOpts.guardSession).replace(/^session-/, "").slice(0, 8) + "] " : "";
 	let attempts = 0, retryKind = "none";
 	const once = async (m, refOv) => {
 		attempts++;
@@ -1883,7 +1883,7 @@ async function callRefRetry(llm, ref, msgs, signal, maxTokens, settleMs, refOpts
 	retryKind = classifyRefErr(res.err, res.code);
 	if (retryKind === "ratelimit") {
 		/* v25.1 用户裁决: 429/RATE_LIMIT 独立类——不重试不降档(fail-loud), 显性记录点名模型 */
-		console.warn("[moa-native] RATE_LIMIT(ref) " + ref.label + ": 429 限流, fail-loud 不重试(仅显性记录)");
+		console.warn("[moa-native] " + sidTag + "RATE_LIMIT(ref) " + ref.label + ": 429 限流, fail-loud 不重试(仅显性记录)");
 		return { ...res, err: "429:" + res.err, attempts, retryKind };
 	}
 	if (retryKind === "fix") {
@@ -1892,11 +1892,11 @@ async function callRefRetry(llm, ref, msgs, signal, maxTokens, settleMs, refOpts
 		 * 兜底工具轮硬性要求与无可剥块场景)。effort off=deepseek 合法档位, 关 thinking 后不再校验历史传回。 */
 		const st = stripReasoningBlocks(msgs);
 		if (st.changed) {
-			console.log("[moa-native] retry fix(" + ref.label + "): A类思维传回违约 → 段1 剥历史 reasoning 块重发");
+			console.log("[moa-native] " + sidTag + "retry fix(" + ref.label + "): A类思维传回违约 → 段1 剥历史 reasoning 块重发");
 			res = await once(st.messages);
 			if (res.ok) return { ...res, attempts, retryKind };
 		}
-		console.log("[moa-native] retry fix(" + ref.label + "): 段2 剥块+effort off(关 thinking 校验)重发" + (st.changed ? "(段1 未愈)" : "(无可剥块)"));
+		console.log("[moa-native] " + sidTag + "retry fix(" + ref.label + "): 段2 剥块+effort off(关 thinking 校验)重发" + (st.changed ? "(段1 未愈)" : "(无可剥块)"));
 		res = await once(st.messages, { ...ref, effort: "off" });
 		return res.ok ? { ...res, attempts, retryKind: st.changed ? "fix" : "fix2" } : { ...res, err: (st.changed ? "r2fix:" : "r1fix2:") + res.err, attempts, retryKind: st.changed ? "fix" : "fix2" };
 	}
@@ -1943,7 +1943,7 @@ async function runRefs(llm, cfg, refMsgs, signal, job, slots, refOpts, tr) {
 		resolved.push({ ...c.ok, ...(eff ? { effort: eff } : {}), label: mid, injection: injName, kind, includeReasoning: incReason });
 	}
 	if (!resolved.length) return { ok: 0, results: [{ ok: false, err: "refs 阵容解析后为空" }] };
-	warnDisabledRefs(resolved, cfg.disabledModels, cfg);
+	warnDisabledRefs(resolved, cfg.disabledModels, cfg, tr && tr.sessionId);
 	/* M4.4 轨迹: 各路起跑占位(running 态供面板轮询); v15 记注入模块名 */
 	for (const ref of resolved) traceRefStart(tr, ref.label, ref.provider, ref.model, ref.effort, ref.injection);
 	/* [生产实测·三次] content 必须是 parts 数组(dsh-llm 内部 content.some 报错=期望
@@ -2158,7 +2158,7 @@ function guardLedger(ev) {
 		if (ev.source) rec.source = ev.source;
 		if (ev.note) rec.note = ev.note;
 		appendFileSync(join(GUARD_HEALTH_DIR, "guard-" + day + ".jsonl"), JSON.stringify(rec) + "\n");
-	} catch (e) { console.error("[moa-native] 守卫账本写失败(fail-open): " + errText(e)); }
+	} catch (e) { log(null, "error", "守卫账本写失败(fail-open): " + errText(e), ev && ev.sessionId); }
 }
 /* [用户裁决 2026-12-09 13:2x 北京·留痕优先] refs 路「没拿到可用正文」时把内容落盘成文档, 供后续查看。
  * 【裁决原话】「600s 是可以接受的, 只是如果还没有输出就需要记录。然后截断后可以记录文档, 然后后续查看相关的内容。」
@@ -2212,7 +2212,7 @@ function dumpRefArtifact(ref, refOpts, payload) {
 		guardLedger({ target: "ref", model: (ref.provider || "?") + "/" + (ref.model || "?"), sessionId: (refOpts && refOpts.guardSession) || null, beat: (refOpts && refOpts.guardBeat) || null, lane: (refOpts && refOpts.guardLane) || null, phase: "dump", event: "artifact", metrics: { chars: total, textChars: text.length, reasonChars: reasoning.length, path: file }, sample: "" });
 		return file;
 	} catch (e) {
-		console.error("[moa-native] refs 留痕落盘失败(fail-open): " + errText(e));
+		log(null, "error", "refs 留痕落盘失败(fail-open): " + errText(e), refOpts && refOpts.guardSession);
 		return null;
 	}
 }
@@ -2246,8 +2246,8 @@ function guardWrapStream(stream, options) {
 		/* 检出即中止: 记账本(标记位)+ 合成 error finish chunk(非 throw, 不崩 turn) */
 		const abortOn = (ph, gr, sampleBody) => {
 			aborted = true;
-			guardLedger({ target: "global", model: provider + "/" + model, sessionId: null, beat: null, lane: null, phase: ph, event: "abort", metrics: { chars: total(), windowRepeatRatio: gr.ratio, reason: gr.reason, lineRepeat: gr.lineRepeat || 0 }, sample: sampleBody, marked: true, source: "global", note: ctxHint ? ("任务线索: " + ctxHint) : "" });
-			console.error("[moa-native] 全局守卫: 模型流退化(" + ph + ", reason=" + gr.reason + ", ratio=" + gr.ratio.toFixed(3) + ", chars=" + total() + ") → 中止本轮(" + provider + "/" + model + ")");
+			guardLedger({ target: "global", model: provider + "/" + model, sessionId: (options && options.sessionId) || null, beat: null, lane: null, phase: ph, event: "abort", metrics: { chars: total(), windowRepeatRatio: gr.ratio, reason: gr.reason, lineRepeat: gr.lineRepeat || 0 }, sample: sampleBody, marked: true, source: "global", note: ctxHint ? ("任务线索: " + ctxHint) : "" });
+			log(null, "error", "全局守卫: 模型流退化(" + ph + ", reason=" + gr.reason + ", ratio=" + gr.ratio.toFixed(3) + ", chars=" + total() + ") → 中止本轮(" + provider + "/" + model + ")", options && options.sessionId);
 			return { type: "finish", reason: { kind: "error", failure: { code: "GUARD_DEGENERATED", message: "输出局部自相似退化(" + gr.reason + "), 全局守卫中止本轮" } } };
 		};
 		for await (const chunk of stream) {
@@ -2265,7 +2265,7 @@ function guardWrapStream(stream, options) {
 				}
 				if (reasoning.length > GUARD_LEN_WARN && !lenWarned) {
 					lenWarned = true;
-					guardLedger({ target: "global", model: provider + "/" + model, sessionId: null, beat: null, lane: null, phase: "thinking", event: "warn", metrics: { chars: reasoning.length }, sample: "", source: "global" });
+					guardLedger({ target: "global", model: provider + "/" + model, sessionId: (options && options.sessionId) || null, beat: null, lane: null, phase: "thinking", event: "warn", metrics: { chars: reasoning.length }, sample: "", source: "global" });
 				}
 			}
 			yield chunk;
@@ -2468,7 +2468,7 @@ function pseudoModsForSync(cfg, recipeName) {
 	 * ②顶层(direct/default)自身就是 tiered ⇒ 两者都实际会跑 steering 阵容, 却不被计入广告面(视觉欠报)。现统一走 recipeTieredParams 三支。 */
 	const tp = R ? recipeTieredParams(cfg, R) : (cfg.tiered || null);
 	const laneRefs = tp ? ((tp.steering || []).concat(tp.patrol || [])) : [];
-	return deriveModalities((R ? R.refs : cfg.refs).concat(laneRefs), R ? R.aggregator : cfg.aggregator, __modalityCatalogSync).mods; /* §二十九: 3 参形态, 目录快照唯一来源 */
+	const __rn = (R && R.relay && typeof R.relay === "object") ? relayChainNormalize(R.relay) : null; if (__rn && __rn.ok) { const __cm = __rn.cfg.chain.map((s) => s.model); return deriveModalities(__cm.slice(1), __cm[0], __modalityCatalogSync).mods; } return deriveModalities((R ? R.refs : cfg.refs).concat(laneRefs), R ? R.aggregator : cfg.aggregator, __modalityCatalogSync).mods; /* §二十九: 3 参形态, 目录快照唯一来源 */
 }
 /* §二十八: 异步新鲜形态(resolveModel/prepareCall 路径)——显式终裁免目录; 派生则刷新快照(30s TTL)后重算。
  * 审计: 每 (名字, 模态签名) 一次性 console.log(防热路径刷屏), 内容=各成分声明明细+口径来源。 */
@@ -2483,7 +2483,7 @@ async function pseudoModsAsync(ctx, pseudoModel) {
 	 * 「配方未设 ⇒ 继承顶层」与「顶层自身 tiered」两支, 否则实际会跑的 steering 视觉模型不被计入广告面(贴图被闸门拦)。 */
 	const tpA = R ? recipeTieredParams(cfg, R) : (cfg.tiered || null);
 	const laneRefs = tpA ? ((tpA.steering || []).concat(tpA.patrol || [])) : [];
-	const d = deriveModalities((R ? R.refs : cfg.refs).concat(laneRefs), R ? R.aggregator : cfg.aggregator, __modalityCatalogSync); /* §二十九: 3 参形态 */
+	const __rn = (R && R.relay && typeof R.relay === "object") ? relayChainNormalize(R.relay) : null; const __cm = __rn && __rn.ok ? __rn.cfg.chain.map((s) => s.model) : null; const d = __cm ? deriveModalities(__cm.slice(1), __cm[0], __modalityCatalogSync) : deriveModalities((R ? R.refs : cfg.refs).concat(laneRefs), R ? R.aggregator : cfg.aggregator, __modalityCatalogSync); /* §二十九: 3 参形态 */
 	const name = R ? "配方[" + ((cfg.recipes && cfg.recipes[pseudoModel]) ? pseudoModel : cfg.recipe) + "]" : "default/直配";
 	const sig = name + "|" + d.mods.join("+");
 	if (!__modalityAudited.has(sig)) {
@@ -2606,7 +2606,7 @@ async function pseudoAggContextWindow(ctx, pseudoModel) {
 	try {
 		const cfg = loadConfig();
 		const R = (cfg.recipes && cfg.recipes[pseudoModel]) || (cfg.recipe && cfg.recipes[cfg.recipe]) || null;
-		const c = checkedResolve(R ? R.aggregator : cfg.aggregator, readSlots(), "aggregator");
+		const rnm = (R && R.relay && typeof R.relay === "object") ? relayChainNormalize(R.relay) : null; if (rnm && rnm.ok) { let best = 0; for (const sm of rnm.cfg.chain.map((s) => s.model)) { const cc = checkedResolve(sm, readSlots(), "relay"); if (cc.err) continue; try { const mm = await ctx.llm.resolveModelInfo(cc.ok.provider, cc.ok.model); const ww = mm && ((mm.context && mm.context.contextWindow !== void 0) ? mm.context.contextWindow : mm.contextWindow); if (Number.isFinite(ww) && ww > 0) best = Math.max(best, Math.floor(ww)); } catch { /* fallthrough 注册表兜底 */ } const wg = registryContextWindow(cc.ok.provider, cc.ok.model); if (Number.isFinite(wg) && wg > 0) best = Math.max(best, Math.floor(wg)); } return best > 0 ? best : undefined; } const c = checkedResolve(R ? R.aggregator : cfg.aggregator, readSlots(), "aggregator");
 		if (c.err) return undefined;
 		try {
 			const m = await ctx.llm.resolveModelInfo(c.ok.provider, c.ok.model);
@@ -2840,7 +2840,7 @@ function apply(ctx) {
 				const out = msgs.slice();
 				out[i] = { ...m, content };
 				pendingMoa.set(payload.agent, { turn: payload.turn, mode });
-				console.log("[moa-native] /moa" + (mt[1] || "") + " 前缀命中(turn " + payload.turn + ", mode=" + (mode || "默认") + "), 已剥除并标记 MoA 轮");
+				log(null, "info", "/moa" + (mt[1] || "") + " 前缀命中(turn " + payload.turn + ", mode=" + (mode || "默认") + "), 已剥除并标记 MoA 轮", payload.agent && payload.agent.id);
 				/* v25.1 审计修复: 走 next() 保 waterfall 默认注入(runtimeContext project 等)与下游监听器,
 				 * 再在其结果上剥除 /moa 前缀——旧直接短路 {kind:"enter"} 丢失默认 fallback 注入的消息
 				 * (官方 agent-loop preStep 默认 fallback 负责 runtimeContext 注入)。 */
@@ -2860,10 +2860,10 @@ function apply(ctx) {
 						}
 						return { ...d, messages: out2 };
 					}
-				} catch (e) { console.error("[moa-native] pre-step next() 异常(回落直接 enter): " + errText(e)); }
+				} catch (e) { log(null, "error", "pre-step next() 异常(回落直接 enter): " + errText(e), payload.agent && payload.agent.id); }
 				return { kind: "enter", messages: out };
 			}
-		} catch (e) { console.error("[moa-native] pre-step 异常(放行): " + errText(e)); }
+		} catch (e) { log(null, "error", "pre-step 异常(放行): " + errText(e), payload.agent && payload.agent.id); }
 		return next();
 	});
 
@@ -2927,10 +2927,10 @@ function apply(ctx) {
 					agent.model.select(back);
 					moaForcedPseudo.delete(agent);
 					preMoaSelection.delete(agent);
-					console.log("[moa-native] rc.1 轨: selection 复位回 MoA 前选择 " + back.provider + "/" + back.model);
+					log(null, "info", "rc.1 轨: selection 复位回 MoA 前选择 " + back.provider + "/" + back.model, agent.id);
 				} else if (forced && cur && cur.provider === PSEUDO && cur.model === forced.model && sameTurn) {
 					/* 同 turn 内用户追加消息 ⇒ **不**复位(保持 MoA 轮语义, 与 rc.3 轨一致)。 */
-					console.log("[moa-native] rc.1 轨: 同 turn 追加消息 ⇒ 保持伪路由(不复位, 与 rc.3 轨语义一致)");
+					log(null, "info", "rc.1 轨: 同 turn 追加消息 ⇒ 保持伪路由(不复位, 与 rc.3 轨语义一致)", agent.id);
 				}
 				return;
 			}
@@ -2957,9 +2957,9 @@ function apply(ctx) {
 				? { provider: PSEUDO, model: pseudoModel }
 				: { provider: PSEUDO, model: pseudoModel, reasoningEffort: eff });
 			moaForcedPseudo.set(agent, { model: pseudoModel, turn: payload.turn });
-			console.log("[moa-native] rc.1 轨: selection ← 伪路由 " + PSEUDO + "/" + pseudoModel + " (turn " + payload.turn + ", mode=" + (mode || "默认") + ")");
+			log(null, "info", "rc.1 轨: selection ← 伪路由 " + PSEUDO + "/" + pseudoModel + " (turn " + payload.turn + ", mode=" + (mode || "默认") + ")", agent.id);
 		} catch (e) {
-			console.error("[moa-native] inbox/claimed 异常(不阻断): " + errText(e));
+			log(null, "error", "inbox/claimed 异常(不阻断): " + errText(e), payload.agent && payload.agent.id);
 		}
 	});
 
@@ -2988,10 +2988,10 @@ function apply(ctx) {
 			 *   ②rc.1 轨断言比较 effort(两侧恒等, 见 model-fallback 同款订正注)⇒ 少一个变量少一分风险。 */
 			const rewritten = { ...base, provider: PSEUDO, model: pseudoModel };
 			delete rewritten.reasoningEffort;
-			console.log("[moa-native] agent/request 改写路由 → " + PSEUDO + "/" + pseudoModel + " (turn " + payload.turn + ")");
+			log(null, "info", "agent/request 改写路由 → " + PSEUDO + "/" + pseudoModel + " (turn " + payload.turn + ")", payload.agent && payload.agent.id);
 			return rewritten;
 		} catch (e) {
-			console.error("[moa-native] request 异常(放行原配置): " + errText(e));
+			log(null, "error", "request 异常(放行原配置): " + errText(e), payload.agent && payload.agent.id);
 			return base;
 		}
 	});
@@ -3031,10 +3031,10 @@ function apply(ctx) {
 			const effDebug = (R && R.debug !== undefined) ? R.debug : cfg.debug;
 			const E = { ...cfg, cadence: effCadence, tiered: recipeTieredParams(cfg, R), settle_ms: effSettle, reference_max_tokens: effMaxTok, debug: effDebug }; /* v4.4.0: E.tiered 统一走 recipeTieredParams(配方私属表优先于全局; 原内联三支与其重复且漏私属表位) + 无参数表时按缺省点亮(原静默熄火退化 user_turn); 配方显式旧档 cadence(非 tiered)→null; 未设=随顶层激活位 */
 			/* M4.2 层4: disabled_models 引用告警(不阻断; 阵容是显式决策, 只提示) */
-			const disWarn = (r, what) => { if (r && cfg.disabledModels.includes(r.provider + "/" + r.model)) log(cfg, "error", what + " 引用了已禁用模型 " + r.provider + "/" + r.model + "(disabled_models)——fail-loud 继续执行, 请检查面板开关"); };
+			const disWarn = (r, what) => { if (r && cfg.disabledModels.includes(r.provider + "/" + r.model)) log(cfg, "error", what + " 引用了已禁用模型 " + r.provider + "/" + r.model + "(disabled_models)——fail-loud 继续执行, 请检查面板开关", options.sessionId); };
 			const aggC = checkedResolve(effAgg, slots, "aggregator");
 			disWarn(aggC.ok, "aggregator");
-			if (aggC.err) { log(cfg, "error", aggC.err + " → 放行(伪路由无 adapter 将报 NO_ADAPTER, 请修配置)"); return next(); }
+			if (aggC.err) { log(cfg, "error", aggC.err + " → 放行(伪路由无 adapter 将报 NO_ADAPTER, 请修配置)", options.sessionId); return next(); }
 			const agg = aggC.ok;
 			/* [盲审 Fix1] purpose 辅助调用(compaction/session-title)不走 MoA 但也不能放行到伪 adapter
 			 * (必然 INTERCEPTOR_MISS 错误流, 常驻形态下 compaction 系统性硬失败)——直转真实 aggregator。
@@ -3058,7 +3058,7 @@ function apply(ctx) {
 					 * 所以门控层对两者都是"不直转 aggregator", 区别只在分支内的段定位。 */
 					if (cfg.debug) {
 						const _pin = (typeof sessionOriginOf === "function" && sessionOriginOf(options.sessionId) === "subagent") ? relaySubagentPin(R.relay) : null;
-						log(cfg, "info", "subagent 门控: 配方带 relay ⇒ " + (_pin ? (_pin.kind === "recipe" ? ("改走配方「" + _pin.recipe + "」(relay.subagent=recipe)") : ("固定段 seg" + (_pin.segIndex + 1) + "(relay.subagent=" + (R.relay.subagent && R.relay.subagent.mode || "?") + ")")) : "沿袭 relay 链") + "(不直转 aggregator)");
+						log(cfg, "info", "subagent 门控: 配方带 relay ⇒ " + (_pin ? (_pin.kind === "recipe" ? ("改走配方「" + _pin.recipe + "」(relay.subagent=recipe)") : ("固定段 seg" + (_pin.segIndex + 1) + "(relay.subagent=" + (R.relay.subagent && R.relay.subagent.mode || "?") + ")")) : "沿袭 relay 链") + "(不直转 aggregator)", options.sessionId);
 					}
 					return false;
 				}
@@ -3066,23 +3066,23 @@ function apply(ctx) {
 				const pol = cfg.subagentPolicy || { mode: "passthrough" };
 				if (pol.mode === "full") return false; /* 旧行为: 子会话同权全扇 */
 				if (pol.mode === "replica") { /* tiered 激活时引擎按子会话自身 turnKey 计拍(§3.2 replica: 续聊新 user 清零); 旧档按全局 cadence 原语义(≈full) */
-					if (cfg.debug) log(cfg, "info", "subagent 门控 replica → 进入引擎(" + (E.tiered ? "自身节律" : "全局 cadence 旧语义") + ")"); /* v4.4.0 审计修复(L2): 档位判定随 E.tiered(配方级激活时 cfg.tiered=null 仍真跑节律, 原日志误报旧语义) */
+					if (cfg.debug) log(cfg, "info", "subagent 门控 replica → 进入引擎(" + (E.tiered ? "自身节律" : "全局 cadence 旧语义") + ")", options.sessionId); /* v4.4.0 审计修复(L2): 档位判定随 E.tiered(配方级激活时 cfg.tiered=null 仍真跑节律, 原日志误报旧语义) */
 					return false;
 				}
 				if (pol.mode === "beat") { /* 固定每 N 次一拍单 lane 扇出(patrol=防漂移校订/steering=周期方向复评) */
 					const n = (subagentGateCounts.get(options.sessionId) || 0) + 1;
 					if (subagentGateCounts.size > 512) subagentGateCounts.delete(subagentGateCounts.keys().next().value);
 					subagentGateCounts.set(options.sessionId, n);
-					if ((n - 1) % pol.every === 0) { if (cfg.debug) log(cfg, "info", "subagent 门控 beat[" + pol.lane + "] 第 " + n + " 次 → 放行单拍扇出"); laneOverride = pol.lane; return false; }
-					if (cfg.debug) log(cfg, "info", "subagent 门控 beat[" + pol.lane + "] 第 " + n + " 次未到期(每 " + pol.every + " 次)→ 直转");
+					if ((n - 1) % pol.every === 0) { if (cfg.debug) log(cfg, "info", "subagent 门控 beat[" + pol.lane + "] 第 " + n + " 次 → 放行单拍扇出", options.sessionId); laneOverride = pol.lane; return false; }
+					if (cfg.debug) log(cfg, "info", "subagent 门控 beat[" + pol.lane + "] 第 " + n + " 次未到期(每 " + pol.every + " 次)→ 直转", options.sessionId);
 					return true;
 				}
-				if (pol.mode === "passthrough") { if (cfg.debug) log(cfg, "info", "subagent 门控 passthrough → 直转 aggregator(零 refs 扇出)"); return true; }
+				if (pol.mode === "passthrough") { if (cfg.debug) log(cfg, "info", "subagent 门控 passthrough → 直转 aggregator(零 refs 扇出)", options.sessionId); return true; }
 				const n = (subagentGateCounts.get(options.sessionId) || 0) + 1; /* every_n(旧档 v27 兼容) */
 				if (subagentGateCounts.size > 512) subagentGateCounts.delete(subagentGateCounts.keys().next().value); /* 插入序淘汰, 防膨胀 */
 				subagentGateCounts.set(options.sessionId, n);
-				if ((n - 1) % pol.n === 0) { if (cfg.debug) log(cfg, "info", "subagent 门控 every_n 第 " + n + " 次请求 → 放行完整 MoA"); return false; }
-				if (cfg.debug) log(cfg, "info", "subagent 门控 every_n 第 " + n + " 次未到期(每 " + pol.n + " 次)→ 直转 aggregator");
+				if ((n - 1) % pol.n === 0) { if (cfg.debug) log(cfg, "info", "subagent 门控 every_n 第 " + n + " 次请求 → 放行完整 MoA", options.sessionId); return false; }
+				if (cfg.debug) log(cfg, "info", "subagent 门控 every_n 第 " + n + " 次未到期(每 " + pol.n + " 次)→ 直转 aggregator", options.sessionId);
 				return true;
 			})();
 			if (gateBypass) {
@@ -3091,8 +3091,8 @@ function apply(ctx) {
 					/* W1.5-b(2026-12-05): agg 直调补 ALS 打标(note="moa-native/agg")
 					 * 只包住 ctx.llm.stream 这一次调用(最小作用域)⇒ refs 不会被误记成 agg。
 					 * 保持原 catch 兜底语义(带 effort 的 resolveCallConfig 失败 ⇒ 退回裸调用)。 */
-					try { s = await await ctx.llm.stream(await ctx.llm.resolveCallConfig({ ...options, provider: agg.provider, model: agg.model, ...(agg.effort ? { reasoningEffort: agg.effort } : {}) }));; }
-					catch { s = await await ctx.llm.stream({ ...options, provider: agg.provider, model: agg.model });; }
+					try { s = await await ctx.llm.stream(await ctx.llm.resolveCallConfig({ ...options, provider: agg.provider, model: agg.model, ...(agg.effort ? { reasoningEffort: agg.effort } : {}), purpose: MOA_INNER_PURPOSE }));; }
+					catch { s = await await ctx.llm.stream({ ...options, provider: agg.provider, model: agg.model, purpose: MOA_INNER_PURPOSE });; }
 					yield* s;
 				})();
 			}
@@ -3196,9 +3196,9 @@ function apply(ctx) {
 				/* v23: roster 纳入指纹(配方+阵容+agg)——防同消息异配方缓存串味 */
 				/* v3.8 缓存键归一: tiered 档 rosterKey=recipe+mode+agg(refs 段删除——拍位阵容随 beat 合法漂移,
 				 * 保留则谐波拍写入的缓存冻结步查不到=同 turn 断链); agg 段保留(v23 防串味不收窄) */
-				const rosterKey = E.tiered
+				const __gk = JSON.stringify([mode, effRefs, effAgg, effAggInjName, E]); const rosterKey = E.tiered
 					? ((recipeUsed || "direct") + "|" + mode + "|" + String(effAgg || "?"))
-					: ((recipeUsed || "direct") + "|" + effRefs.map((r) => (r && typeof r === "object") ? String(r.model || r.injection || "?") : String(r)).join("+") + "|" + String(effAgg || "?"));
+					: ((recipeUsed || "direct") + "|" + effRefs.map((r) => (r && typeof r === "object") ? String(r.model || r.injection || "?") : String(r)).join("+") + "|" + String(effAgg || "?") + "|gk=" + __gk);
 				const fp = turnFingerprint(options.messages, options.sessionId, rosterKey);
 				const cached = fanoutCache.get(fp.key);
 				/* M2/v25.2 cadence 决策 + §一 v3.9 节拍引擎: 旧档=fanoutDue(跳N步语义不变);
@@ -3222,7 +3222,7 @@ function apply(ctx) {
 					cached.entryCount = (cached.entryCount || 0) + 1;
 					let staleNow = false; /* 验证期修复(2026-11-03 用户实锤「第0次」): 声明提升到分支顶——原 else 块内声明使外层 trace 引用炸 ReferenceError 被 try 吞, tr.cached 永不赋值 → UI 恒显第0次 */
 					if (cached.negative) {
-						if (E.debug) log(E, "info", "负缓存命中(前次 refs 全败, 本步不重跑)");
+						if (E.debug) log(E, "info", "负缓存命中(前次 refs 全败, 本步不重跑)", options.sessionId);
 						guidance = null;
 					} else {
 						guidance = cached.text;
@@ -3231,8 +3231,8 @@ function apply(ctx) {
 						 * 防重放语义由 MECH 机制段常量句承载(「已执行/结果一律不是事实记录」), 且 agg
 						 * 本就可见含工具结果的完整历史, 重放风险双兜底。宿主侧: trace stale 位+debug 日志+序3 UI。 */
 						staleNow = hasToolActivity(options.messages);
-						if (staleNow) { if (E.debug) log(E, "info", "guidance 缓存命中+STALE(宿主侧标注, 本 turn 已有工具活动)"); }
-						else if (E.debug) log(E, "info", "guidance 缓存命中(entry " + cached.entryCount + ")");
+						if (staleNow) { if (E.debug) log(E, "info", "guidance 缓存命中+STALE(宿主侧标注, 本 turn 已有工具活动)", options.sessionId); }
+						else if (E.debug) log(E, "info", "guidance 缓存命中(entry " + cached.entryCount + ")", options.sessionId);
 					}
 					/* M4.4 轨迹: 缓存复用轮(refs 明细在对应 fanout 轮, 此处只记复用计数) */
 					if (tr) { tr.kind = "cache"; try { tr.cached = { entryCount: cached.entryCount || 0, negative: !!cached.negative, stale: staleNow }; } catch { /* noop */ } }
@@ -3269,22 +3269,22 @@ function apply(ctx) {
 						const fleet = refFleetCharBudget(fanoutRefs, slots, E.ref_input_char_budget_explicit ? E.ref_input_char_budget : undefined, registryContextWindow);
 						rInputBudget = fleet.budget;
 						for (const pm of (fleet.missingModels || [])) {
-							if (!__refWinWarned.has(pm)) { __refWinWarned.add(pm); log(E, "warn", "ref " + pm + " 在 registry 无 contextWindow 字段, 按保守 128k 窗基准参与 R 视图预算(min-of-fleet); 建议在 DSH-MoA-model-registry.json 为该模型补 contextWindow 以启用精确适配"); }
+							if (!__refWinWarned.has(pm)) { __refWinWarned.add(pm); log(E, "warn", "ref " + pm + " 在 registry 无 contextWindow 字段, 按保守 128k 窗基准参与 R 视图预算(min-of-fleet); 建议在 DSH-MoA-model-registry.json 为该模型补 contextWindow 以启用精确适配", options.sessionId); }
 						}
-						if (E.debug) log(E, "info", "R 视图预算: per-model 动态 " + fleet.budget + " 字符(最小基准 " + fleet.fromWindow + ", " + fleet.resolved + " 路精确/" + fleet.missing + " 路保守" + (E.ref_input_char_budget_explicit ? ", 显式配置封顶 " + E.ref_input_char_budget : "") + ")");
+						if (E.debug) log(E, "info", "R 视图预算: per-model 动态 " + fleet.budget + " 字符(最小基准 " + fleet.fromWindow + ", " + fleet.resolved + " 路精确/" + fleet.missing + " 路保守" + (E.ref_input_char_budget_explicit ? ", 显式配置封顶 " + E.ref_input_char_budget : "") + ")", options.sessionId);
 					}
 					const refMsgs = mode === "F" ? options.messages : referenceMessages(options.messages, { tool: E.ref_tool_result_budget, input: rInputBudget });
 					if (!fanoutRefs.length) {
 						/* 【成因唯一 2026-12-07】压制已删 ⇒ 本分支**只剩一种成因**: 守卫剔除全部路。
 						 *   (原第二种成因「终审拍按裁定压制拍位常规 refs」随压制删除而消失。) */
-						log(E, "info", "本 turn refs 全部被守卫剔除 → 零块降级直转(不写缓存)");
+						log(E, "info", "本 turn refs 全部被守卫剔除 → 零块降级直转(不写缓存)", options.sessionId);
 						guidance = null;
 						/* v4.4.0 审计修复(P3-2): 零块降级**不在此收尾**——原此处提前把整轮终态置 done 并归档,
 						 * 而归档是即时快照(JSON.stringify(entry)), 故归档行**永久缺 agg 终态**; 且幂等闸(finishedAt)
 						 * 随后拦掉 agg 段的终态收尾 → agg 失败也显 done(内存环说谎)+ 横幅提前消失。
 						 * 改为由 agg 段(终态 + finally)统一收尾: 归档仍恰好一次、totalTurns 仍 +1, 终态与归档内容恢复正确。 */
 					} else {
-					if (E.debug) log(E, "info", "refs fanout[" + mode + (recipeUsed ? ":" + recipeUsed : "") + "]: " + fanoutRefs.length + " 路, " + (mode === "F" ? "全量镜像 " + options.messages.length + " 条+每路注入尾注" : "裁剪视图 " + refMsgs.length + " 条消息") + (dueEvery ? (E.tiered ? "(拍位到期重跑: " + (lane || "patrol") + ")" : "(every_n 到期重跑)") : "") + (fanoutRefs.length < effRefs.length ? "(守卫排除 " + (effRefs.length - fanoutRefs.length) + " 路)" : ""));
+					if (E.debug) log(E, "info", "refs fanout[" + mode + (recipeUsed ? ":" + recipeUsed : "") + "]: " + fanoutRefs.length + " 路, " + (mode === "F" ? "全量镜像 " + options.messages.length + " 条+每路注入尾注" : "裁剪视图 " + refMsgs.length + " 条消息") + (dueEvery ? (E.tiered ? "(拍位到期重跑: " + (lane || "patrol") + ")" : "(every_n 到期重跑)") : "") + (fanoutRefs.length < effRefs.length ? "(守卫排除 " + (effRefs.length - fanoutRefs.length) + " 路)" : ""), options.sessionId);
 					const effRefsStr = effRefs.map((r) => (r && typeof r === "object") ? String(r.model || "?") + (r.injection && r.injection !== INJECTION_DEFAULT_NAME ? "[" + r.injection + "]" : "") : String(r)).join("+");
 					const job = makeStageJob(ctx, "moa-native refs 咨询[" + mode + (recipeUsed ? ":" + recipeUsed : "") + "](" + effRefsStr + ")");
 					let refsOut;
@@ -3312,7 +3312,7 @@ function apply(ctx) {
 						const gb = guidanceBlock(results, mode, aggInjectionText(E, effAggInjName), E.promptLang);
 						guidance = gb.text;
 						if (tr) { try { tr.labelMap = gb.labelMap; } catch { /* noop */ } }
-						if (E.debug) log(E, "info", "guidance 已生成并缓存(" + guidance.length + " 字)");
+						if (E.debug) log(E, "info", "guidance 已生成并缓存(" + guidance.length + " 字)", options.sessionId);
 					}
 					/* [盲审 Fix7] 缓存统一在此写(含全败负缓存): 防 refs 故障期每工具步全阵容重跑 */
 					if (fanoutCache.size >= CACHE_MAX) {
@@ -3341,9 +3341,9 @@ function apply(ctx) {
 						const ins = guidanceAnchorInsert(options.messages, anchorId, guidance);
 						newMessages = ins.messages;
 						if (ins.anchored) {
-							if (E.debug) log(E, "info", "guidance 定点插入(锚点 " + String(anchorId).slice(0, 8) + "… 之后)");
+							if (E.debug) log(E, "info", "guidance 定点插入(锚点 " + String(anchorId).slice(0, 8) + "… 之后)", options.sessionId);
 						} else if (E.debug) {
-							log(E, "info", "guidance 定点插入回落尾随(" + ins.reason + ")");
+							log(E, "info", "guidance 定点插入回落尾随(" + ins.reason + ")", options.sessionId);
 						}
 					} else {
 						newMessages = [...options.messages, { role: "user", content: [{ type: "text", text: guidance }] }];
@@ -3383,7 +3383,7 @@ function apply(ctx) {
 									const ph = gC.hit ? "content" : "thinking", gr = gC.hit ? gC : gT;
 									finErr = "GUARD_DEGENERATED";
 									guardLedger({ target: "agg", model: (agg.provider || "?") + "/" + (agg.model || "?"), sessionId: options.sessionId || null, beat: b || null, lane: lane || laneOverride || null, phase: ph, event: "abort", metrics: { chars: gTot, windowRepeatRatio: gr.ratio }, sample: ph === "content" ? aggText : aggReason });
-									log(E, "error", "aggregator 流退化(" + ph + ", ratio=" + gr.ratio.toFixed(2) + ") → 中止当轮生成(error finish, fail-loud)");
+									log(E, "error", "aggregator 流退化(" + ph + ", ratio=" + gr.ratio.toFixed(2) + ") → 中止当轮生成(error finish, fail-loud)", options.sessionId);
 									yield { type: "finish", reason: { kind: "error", failure: { code: "GUARD_DEGENERATED", message: "输出局部自相似退化, 守卫中止当轮" } } };
 									break;
 								}
@@ -3403,7 +3403,7 @@ function apply(ctx) {
 							const ph = gC.hit ? "content" : "thinking", gr = gC.hit ? gC : gT;
 							finErr = "GUARD_DEGENERATED";
 							guardLedger({ target: "agg", model: (agg.provider || "?") + "/" + (agg.model || "?"), sessionId: options.sessionId || null, beat: b || null, lane: lane || laneOverride || null, phase: ph, event: "abort", metrics: { chars: aggText.length + aggReason.length, windowRepeatRatio: gr.ratio, reason: gr.reason }, sample: ph === "content" ? aggText : aggReason });
-							log(E, "error", "aggregator 流终检退化(" + ph + ", reason=" + gr.reason + ", ratio=" + gr.ratio.toFixed(2) + ") → 中止当轮生成(error finish, fail-loud)");
+							log(E, "error", "aggregator 流终检退化(" + ph + ", reason=" + gr.reason + ", ratio=" + gr.ratio.toFixed(2) + ") → 中止当轮生成(error finish, fail-loud)", options.sessionId);
 							yield { type: "finish", reason: { kind: "error", failure: { code: "GUARD_DEGENERATED", message: "输出局部自相似退化(" + gr.reason + "), 守卫中止当轮" } } };
 						}
 					}
@@ -3422,7 +3422,7 @@ function apply(ctx) {
 				}
 			})();
 		} catch (e) {
-			console.error("[moa-native] llm/stream 拦截器异常: " + errText(e));
+			log(null, "error", "llm/stream 拦截器异常: " + errText(e), options && options.sessionId);
 			return next();
 		}
 	});
@@ -3989,7 +3989,7 @@ function apply(ctx) {
 						}
 						const u = new URL(req.url, "http://x");
 						const run = u.searchParams.get("run");
-						if (run) {
+						if (run) { if (!/^\d{8,14}-[a-z0-9]{1,8}$/.test(run)) return send({ ok: false, error: "run 参数非法: 仅接受 <8-14位时间戳>-<1-8位小写字母数字> 的 run id" }); const __runDir = resolve(EVAL_DIR, run); const __norm = (x) => String(x).replace(/\\/g, "/").replace(/\/+$/, ""); if (__norm(__runDir) !== __norm(EVAL_DIR) && !__norm(__runDir).startsWith(__norm(EVAL_DIR) + "/")) return send({ ok: false, error: "run 参数非法: 解析后不在 eval 目录内" });
 							const job = evalJobs.get(run);
 							if (job) {
 								let summary = null;
@@ -3997,8 +3997,8 @@ function apply(ctx) {
 								return send({ ok: true, run: { id: run, status: job.status, done: job.done, total: job.questions.length, error: job.error, dir: job.dir }, summary });
 							}
 							try {
-								const summary = JSON.parse(readFileSync(join(EVAL_DIR, run, "summary.json"), "utf8"));
-								const meta = JSON.parse(readFileSync(join(EVAL_DIR, run, "meta.json"), "utf8"));
+								const summary = JSON.parse(readFileSync(join(__runDir, "summary.json"), "utf8"));
+								const meta = JSON.parse(readFileSync(join(__runDir, "meta.json"), "utf8"));
 								return send({ ok: true, run: meta, summary });
 							} catch { return send({ ok: false, error: "run 不存在: " + run }); }
 						}
@@ -4116,7 +4116,7 @@ function apply(ctx) {
 						for (const k of Object.keys(next)) if (next[k] === null) delete next[k];
 						/* 阵容字段整体替换语义(refs/recipes/slots/disabled_models 数组/对象由面板发全量) */
 						mkdirSync(dirname(NATIVE_CONFIG_PATH), { recursive: true });
-						writeFileSync(NATIVE_CONFIG_PATH, JSON.stringify(next, null, 2) + "\n", "utf8");
+						moaAtomicWrite(NATIVE_CONFIG_PATH, JSON.stringify(next, null, 2) + "\n");
 						const cfg = loadConfig();
 						console.log("[moa-native] 面板保存生效: mode=" + cfg.mode + (cfg.recipe ? " recipe=" + cfg.recipe : " refs=" + cfg.refs.join("+")) + " agg=" + cfg.aggregator);
 						return { ok: true, saved: next, effective: { mode: cfg.mode, recipe: cfg.recipe, warnings: cfg.warnings || [] } }; /* v4.4.0 审计修复(client#4): 告警随保存回执即时回显(原 normalizeTiered warn 要重开面板才见) */
@@ -4184,4 +4184,4 @@ function apply(ctx) {
  *   ⚠ cordis 无「可选依赖」语义(inject 缺服务 ⇒ fiber pending ⇒ 不激活),
  *     所以「可选」只能靠**运行期 ctx.inject** 实现。 */
 const inject = ["llm", "tools"];
-export { apply, inject, name };
+export { apply, inject, name }; let __moaAtomicSeq = 0; function moaAtomicWrite(file, data) { __moaAtomicSeq += 1; const tmp = file + ".tmp-" + process.pid + "-" + Date.now() + "-" + __moaAtomicSeq; writeFileSync(tmp, data, "utf8"); renameSync(tmp, file); }

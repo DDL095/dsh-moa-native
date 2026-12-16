@@ -63,10 +63,10 @@ window.__ModuleLoader__.load({
 						/* §十一 v15: refs 元素内部统一对象 {model, injection}(字符串输入=默认注入);
 						 * 序列化时无注入还原字符串(最小 diff), 有注入输出对象 */
 						const normRef = (r) => (r && typeof r === "object")
-							? { model: typeof r.model === "string" ? r.model : "", injection: typeof r.injection === "string" ? r.injection : "", includeReasoning: r.includeReasoning === true }
-							: { model: String(r || ""), injection: "", includeReasoning: false }; /* §十九 v22-B */
+							? Object.assign({}, r, { model: typeof r.model === "string" ? r.model : "", injection: typeof r.injection === "string" ? r.injection : "", includeReasoning: r.includeReasoning === true, kind: typeof r.kind === "string" ? r.kind : "", effort: typeof r.effort === "string" ? r.effort : "" })
+							: { model: String(r || ""), injection: "", includeReasoning: false, kind: "", effort: "" }; /* §十九 v22-B; [2026-12-16 二轮修] kind/effort 透传 + 原对象为底保留未知键 */
 						return {
-							refs: Array.isArray(v.refs) && v.refs.length ? v.refs.map(normRef).filter((x) => x.model) : (fb ? [{ model: fb[0], injection: "" }] : [{ model: "", injection: "" }]),
+							refs: Array.isArray(v.refs) ? v.refs.map(normRef).filter((x) => x.model) : (fb ? [{ model: fb[0], injection: "" }] : [{ model: "", injection: "" }]), /* [2026-12-16 二轮修 P2-12] 显式 []=零阵容, 不再被 fb 回落改写 */
 							aggregator: typeof v.aggregator === "string" && v.aggregator ? v.aggregator : (fb ? fb[0] : ""),
 							mode: (v.mode === "R" || v.mode === "F") ? v.mode : "",
 							cadence: top ? normCad(v.cadence) : normCadTri(v.cadence),
@@ -108,13 +108,13 @@ window.__ModuleLoader__.load({
 					/* 内置只读快照(effective 合并表中, raw.recipes 没有的内置名=未覆盖) */
 					const builtinSnap = {};
 					for (const k of BUILTIN) if (eff.recipes && eff.recipes[k] && !(raw.recipes && raw.recipes[k])) builtinSnap[k] = normRecipe(eff.recipes[k], null, false);
-					const recipesInit = (() => { const o = {}; for (const [k, v] of Object.entries(raw.recipes || {})) o[k] = normRecipe(v, null, false); return o; })();
+					const recipesInit = (() => { const o = {}; for (const [k, v] of Object.entries(raw.recipes || {})) o[k] = Object.assign({}, v, normRecipe(v, null, false)); return o; })(); /* [2026-12-16 二轮修] 原对象为底: 未知配方键保留 */
 					recipes0Ref.current = recipesInit; /* saveAs 还原基准=本次加载快照(保存成功时刷新; 全链路不可变更新故引用恒净) */
 					setEdit({
 						recipe: typeof raw.recipe === "string" ? raw.recipe : "",
 						recipes: recipesInit,
 						builtinSnap,
-						direct: normRecipe({ refs: raw.refs, aggregator: raw.aggregator, aggInjection: raw.aggInjection, mode: raw.mode, cadence: raw.cadence, settle_ms: raw.settle_ms, reference_max_tokens: raw.reference_max_tokens, debug: raw.debug }, ["minimax-fast", "kimi-flagship"], true),
+						direct: normRecipe({ refs: raw.refs, aggregator: raw.aggregator, aggInjection: raw.aggInjection, mode: raw.mode, cadence: raw.cadence, settle_ms: raw.settle_ms, reference_max_tokens: raw.reference_max_tokens, inputModalities: raw.inputModalities, debug: raw.debug }, ["minimax-fast", "kimi-flagship"], true),
 						slots: JSON.parse(JSON.stringify(raw.slots && typeof raw.slots === "object" ? raw.slots : {})),
 						disabled_models: Array.isArray(raw.disabled_models) ? raw.disabled_models.slice() : [],
 						/* §二十六 v27: subagent 门控("passthrough"|"full"|数字串=every_n) */
@@ -314,8 +314,8 @@ window.__ModuleLoader__.load({
 					 * ⚠ cadOut 末臂兜底会吃空串 ⇒ 必须先判 "" (否则顶层直配也会被写成 {every_n:2}——比原缺陷更贵)。 */
 					const cadOut = (v) => v === "" || v === undefined || v === null ? undefined : v === "user_turn" ? "user_turn" : v === "per_iteration" ? "per_iteration" : v === "tiered" ? "tiered" : { every_n: Math.max(1, parseInt(v, 10) || 2) }; /* 验证期修复: tiered 档直通(节拍参数在 cadence_tiered 独立顶层键, 不随本字段序列化) */
 					/* §十一 v15: refs 序列化——无注入还原字符串(最小 diff), 有注入输出 {model,injection} */
-					const serRef = (x) => { if (!x || !x.model) return ""; const base = (x.injection && x.injection !== "__default__") ? { model: x.model, injection: x.injection } : x.model; return (x.includeReasoning === true) ? Object.assign({}, typeof base === "string" ? { model: base } : base, { includeReasoning: true }) : base; }; /* §十九 v22-B: 勾选=对象形态带 includeReasoning, 未勾=最小 diff */
-					const outRecipe = (r) => { const o = { refs: r.refs.filter((x) => x && x.model && x.model.trim()).map(serRef), aggregator: r.aggregator }; if (r.aggInjection && r.aggInjection !== "agg_default") o.aggInjection = r.aggInjection; if (r.mode) o.mode = r.mode; if (r.cadence) o.cadence = cadOut(r.cadence); if (r.settle_ms !== "") o.settle_ms = Math.max(0, parseInt(r.settle_ms, 10) || 2000); if (r.reference_max_tokens !== "") o.reference_max_tokens = parseInt(r.reference_max_tokens, 10); if (r.debug) o.debug = true; if (r.inputModalities === "text" || r.inputModalities === "both") o.inputModalities = r.inputModalities === "text" ? ["text"] : ["text", "image"]; if (r.tiered) { const tp2 = { initial: r.tiered.initial || "steering", steering: serLanes(r.tiered.steering) }; const n2 = tieredN(r.tiered.n); if (n2 !== null) tp2.n = n2; const m2 = tieredM(r.tiered.m); if (m2 !== null) tp2.m = m2; if (!r.tiered.patrolFollowRefs) tp2.patrol = serLanes(r.tiered.patrol); o.cadence_tiered = tp2; } if (r.relay && Array.isArray(r.relay.chain) && r.relay.chain.some((x) => x && x.model)) { const segsOut = r.relay.chain.filter((x) => x && x.model).map((x) => { const seg = { model: x.model }; const tt = parseInt(x.turns, 10); seg.turns = (Number.isFinite(tt) && tt > 0) ? tt : 1; if (x.effort) seg.effort = x.effort; return seg; }); const ro = { chain: segsOut, passReasoning: r.relay.passReasoning !== false };
+					const serRef = (x) => { if (!x || !x.model) return ""; const o = { model: x.model }; if (x.injection && x.injection !== "__default__") o.injection = x.injection; if (x.includeReasoning === true) o.includeReasoning = true; if (typeof x.kind === "string" && x.kind.trim()) o.kind = x.kind.trim(); if (typeof x.effort === "string" && x.effort.trim()) o.effort = x.effort.trim(); for (const k of Object.keys(x)) if (!["model", "injection", "includeReasoning", "kind", "effort"].includes(k) && x[k] !== undefined) o[k] = x[k]; return Object.keys(o).length === 1 ? x.model : o; }; /* §十九 v22-B: 勾选=对象形态带 includeReasoning; [2026-12-16 二轮修] kind/effort 透传 + 未知键保留 */
+					const outRecipe = (r) => { const o = { refs: r.refs.filter((x) => x && x.model && x.model.trim()).map(serRef), aggregator: r.aggregator }; if (r.aggInjection && r.aggInjection !== "agg_default") o.aggInjection = r.aggInjection; if (r.mode) o.mode = r.mode; if (r.cadence) o.cadence = cadOut(r.cadence); if (r.settle_ms !== "") o.settle_ms = Math.max(0, Number.isFinite(parseInt(r.settle_ms, 10)) ? parseInt(r.settle_ms, 10) : 2000); if (r.reference_max_tokens !== "") o.reference_max_tokens = parseInt(r.reference_max_tokens, 10); if (r.debug) o.debug = true; if (r.inputModalities === "text" || r.inputModalities === "both") o.inputModalities = r.inputModalities === "text" ? ["text"] : ["text", "image"]; if (r.tiered) { const tp2 = { initial: r.tiered.initial || "steering", steering: serLanes(r.tiered.steering) }; const n2 = tieredN(r.tiered.n); if (n2 !== null) tp2.n = n2; const m2 = tieredM(r.tiered.m); if (m2 !== null) tp2.m = m2; if (!r.tiered.patrolFollowRefs) tp2.patrol = serLanes(r.tiered.patrol); o.cadence_tiered = tp2; } if (r.relay && Array.isArray(r.relay.chain) && r.relay.chain.some((x) => x && x.model)) { const segsOut = r.relay.chain.filter((x) => x && x.model).map((x) => { const seg = { model: x.model }; const tt = parseInt(x.turns, 10); seg.turns = (Number.isFinite(tt) && tt > 0) ? tt : 1; if (x.effort) seg.effort = x.effort; return seg; }); const ro = { chain: segsOut, passReasoning: r.relay.passReasoning !== false };
 						/* 【relay 子代理档位·2026-12-14 · ★必须保留★】不输出 subagent ⇒ 用户在面板点保存会把该键静默删掉。
 						 * 缺省 inherit 时**省略**键(配置文件保持干净, 与 2026-12-14 之前的存量配置逐字一致)。
 						 * 【应修-3·2026-12-14】非法值**原样落盘**, 不做静默清洗 —— 越界段号/空配方名原先被悄悄丢键
@@ -337,9 +337,9 @@ window.__ModuleLoader__.load({
 								if (sb.effort) ro.subagent.effort = sb.effort;
 							}
 						}
-						o.relay = ro; } return o; }; /* relay chain 序列化(统一输出 chain 形态; 旧写法在 normRecipe 已展开) */
+						o.relay = ro; } for (const ek of Object.keys(r)) if (!["refs", "aggregator", "aggInjection", "mode", "cadence", "settle_ms", "reference_max_tokens", "debug", "inputModalities", "cadence_tiered", "relay", "tiered"].includes(ek) && r[ek] !== undefined) o[ek] = r[ek]; return o; }; /* relay chain 序列化(统一输出 chain 形态; 旧写法在 normRecipe 已展开); [2026-12-16 二轮修] 未知配方键保留 */
 					const patch = {
-						mode: edit.direct.mode || undefined,
+						mode: edit.direct.mode || null, /* [2026-12-16 二轮修] null=显式清除(host 删键); 原 falsy 删键致清空无效 */
 						recipes: (() => { const o = {}; for (const [k, v] of Object.entries(edit.recipes)) o[k] = outRecipe(v); return o; })(),
 						refs: edit.direct.refs.filter((x) => x && x.model && x.model.trim()).map(serRef),
 						injections: (() => { const o = {}; for (const [k, v] of Object.entries(edit.injections)) if (v && v.trim()) o[k] = v; return o; })(),
@@ -347,8 +347,8 @@ window.__ModuleLoader__.load({
 						aggInjection: edit.direct.aggInjection,
 						aggInjections: (() => { const o = {}; for (const [k, v] of Object.entries(edit.aggInjections)) if (v && v.trim()) o[k] = v; return o; })(),
 						cadence: cadOut(edit.direct.cadence),
-						settle_ms: edit.direct.settle_ms !== "" ? Math.max(0, parseInt(edit.direct.settle_ms, 10) || 2000) : undefined,
-						reference_max_tokens: edit.direct.reference_max_tokens !== "" ? parseInt(edit.direct.reference_max_tokens, 10) : undefined,
+						settle_ms: edit.direct.settle_ms !== "" ? Math.max(0, Number.isFinite(parseInt(edit.direct.settle_ms, 10)) ? parseInt(edit.direct.settle_ms, 10) : 2000) : null, /* [2026-12-16 二轮修] 清空=null(host 才删键); 0 不再被 ||2000 吞 */
+						reference_max_tokens: edit.direct.reference_max_tokens !== "" ? (Number.isFinite(parseInt(edit.direct.reference_max_tokens, 10)) ? parseInt(edit.direct.reference_max_tokens, 10) : null) : null, /* [2026-12-16 二轮修] 清空=null */
 						debug: !!edit.direct.debug,
 						inputModalities: edit.direct.inputModalities === "text" ? ["text"] : edit.direct.inputModalities === "both" ? ["text", "image"] : null, /* §二十八: null=显式清除(host 侧删键), 防切回派生残留旧值 */
 						slots: edit.slots,
@@ -358,13 +358,13 @@ window.__ModuleLoader__.load({
 						prompt_lang: edit.promptLang === "en" ? "en" : "zh", /* v4.4.0: 显式落盘(zh 也写); R 侧 Hermes 原文不受辖 */
 					guidance_anchor: edit.guidanceAnchor !== false, /* v4.5.0: 显式落盘(true/false 都写; host 浅合并下省略=保留旧值, 会导致关不掉) */
 					};
-					if (!patch.mode) delete patch.mode;
+					if (patch.mode === undefined) delete patch.mode;
 					let tieredSkipNote = "";
 					if ((edit.direct.cadence === "tiered") || Object.values(edit.recipes || {}).some((r) => r && r.cadence === "tiered")) { const ct = edit.cadTiered || {}; if (st && st.tieredReadBackDegraded) { tieredSkipNote = "; ⚠ 节拍参数读回降级, 本次保存已跳过 cadence_tiered(防默认值覆盖盘上参数, 刷新页面后重试)"; } else { const ctp = { initial: ct.initial || "steering", steering: serLanes(ct.steering) }; const nn = tieredN(ct.n); if (nn !== null) ctp.n = nn; const mm = tieredM(ct.m); if (mm !== null) ctp.m = mm; if (!ct.patrolFollowRefs) ctp.patrol = serLanes(ct.patrol); patch.cadence_tiered = ctp; } } /* v4.4.0 审计修复: #1 空/非法 n=省略键(原 null 落盘→host 零告警熄火); #3 越界钳制对齐(原原值落盘回显≠运行); #2 降级哨兵跳键; v3 序列化门=全局或任一配方 tiered; cadence_tiered=全局顶层键。 v4.4.0: lane 对象化序列化(serLanes) */
 					if (st && st.tieredReadBackDegraded) for (const k2 of Object.keys(patch.recipes || {})) delete patch.recipes[k2].cadence_tiered; /* v4.4.0: 降级哨兵同护配方私属表(读回已丢则不写, 防默认空阵容覆盖盘上私属参数) */
 					if (!patch.subagent_policy) delete patch.subagent_policy;
-					if (!patch.settle_ms) delete patch.settle_ms;
-					if (!patch.reference_max_tokens) delete patch.reference_max_tokens;
+					if (patch.settle_ms === undefined) delete patch.settle_ms;
+					if (patch.reference_max_tokens === undefined) delete patch.reference_max_tokens;
 					if (!patch.inputModalities && patch.inputModalities !== null) delete patch.inputModalities; /* null 保留(host 清除), undefined 删 */
 					const res = await callCfg("save", patch);
 					if (res && res.ok) recipes0Ref.current = JSON.parse(JSON.stringify(edit.recipes)); /* v4.4.0: saveAs 还原基准随落盘刷新(防「编辑→保存→再编辑→另存」链中原配方回退到过旧快照) */

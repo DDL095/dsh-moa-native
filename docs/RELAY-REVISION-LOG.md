@@ -127,6 +127,17 @@
 
 ---
 
+## R-10 relay 轮 abort 后 trace 永久 running（dock 残留）
+
+- **现象**：用户中止 MoA relay 轮（abort，常用于切模型）后，dock 横幅「⭕ AGG 流式中」一直不消失（1s 快轮询，20min 兜底才隐）。
+- **根因**：relay 分支只有 try/catch 无 finally（fanout 分支 v25.1 的同款 finally 漏移植）。消费方 for-await 在 `signal.throwIfAborted()` 抛错 ⇒ 对 generator 调 `return()` ⇒ generator 停在 `yield chunk` 被关闭，catch 不触发 ⇒ `traceAggDone/traceFinish` 未执行 ⇒ trace entry 永久 `status:"running"`，live.json 永回该条。
+- **修法**：`host.mjs` relay 分支 catch 后补 finally：`if (tr && tr.status === "running") { traceAggDone(tr, false, chars, "interrupted(消费方断开)"); traceFinish(tr, "failed"); }`（与 fanout 分支同款幂等兜底）。
+- **验证**：`tests/relay-abort-finally.test.mjs` 6/6；relay 五套件全绿；重启后 live.json 该 session 回 seq 55337 done（原 55338 running 消失）、trace ring running=0。
+- **怎么撤销**：git revert 0e3a56f。
+- **关联**：2026-12-15 session-2b182fa7 实测（09:53:07 起 running、09:53:09 turn/end aborted(user)）。
+
+---
+
 ## 未修改但需知的上游事实（非本地修订，供重放时判断）
 
 | 事实 | 位置 | 结论 |

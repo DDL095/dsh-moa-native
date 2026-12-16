@@ -171,7 +171,7 @@ llm/stream 拦截(只认伪路由):
    ├─ R: 裁剪视图(persona+折叠) / F: options 原样镜像+尾部提示
    ├─ refs 并行直调(真实槽位; 失败如实标注不换路)——全程进运行轨迹
    ▼
-guidance 拼装(各路意见, 独立尾随 user message 注入——绝不合并进你的消息)
+guidance 拼装(各路意见, 默认锚点插入到拍点消息处; guidance_anchor:false 才尾随 user message 注入——绝不合并进你的消息)
    ▼
 改写回真实 aggregator 槽位(完整工具循环)→ 回答
 ```
@@ -213,9 +213,9 @@ relay 是 moa-native 的第四种触发形态:**不并行、不扇出**,而是�
 | `chain[]` | 段数组,每段 `{model, turns, effort}`;`model` 写 `provider/model`,`effort` 可省(=模型默认档) |
 | `turns` | 该段连续跑几拍;**拍长总和 = 周期**,拍序 `off = 步序 % 周期` |
 | `effort` | 该段真实推理等级(与面板 effort 同一套档位) |
-| `passReasoning` | 跨模型 reasoning 平移开关;关掉则只传工具结果与文本 |
+| `passReasoning` | 跨模型 reasoning 平移开关;关掉只跳过 `relayFlattenReasoning`（消息原样送出，已有的 reasoning 块不强制剥离），「不截断、不摘要」只描述开关开启时的 flatten 行为 |
 
-**上限**(fail-loud,超限即拒):段数 ≤12、单段拍长 ≤64、周期总拍长 ≤256。
+**上限**:段数 >12 或周期总拍长 >256 才 fail-loud 拒绝;单段拍长超 1..64 是**钳制**（<1 取 1、>64 取 64，不报错）。
 
 #### 5.1.0 relay 启用闸门(fail-closed, 2026-12-14)
 
@@ -275,7 +275,7 @@ node <插件目录>/scripts/apply-pi-ai-relay-patch.mjs --apply
 
 | 子键 | 取值 | 缺省 | 说明 |
 |---|---|---|---|
-| `mode` | `inherit` / `segment` / `recipe`(`cheapest` 仅向后兼容) | `inherit` | 未知值 **fail-loud**(不静默退回) |
+| `mode` | `inherit` / `segment` / `recipe`(`cheapest` 仅向后兼容) | `inherit` | `relayChainNormalize` 对未知值 **fail-loud** 拒绝；配方加载时对非法 `relay.subagent` 单独降级 `inherit` 并给配置警告（chain 合法则保留；只有 chain 非法才整条忽略） |
 | `segment` | 整数 `1..chain.length` | — | 仅 `segment` 档;越界 fail-loud |
 | `recipe` | 配方名字符串 | — | 仅 `recipe` 档;必填,缺失 fail-loud;目标须自身配了有效 relay chain |
 | `effort` | 任意合法 effort 串 | `""` | 覆盖该段 effort;空 = 用段内声明的 |
