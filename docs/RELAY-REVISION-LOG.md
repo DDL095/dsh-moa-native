@@ -134,7 +134,7 @@
 - **修法**：`host.mjs` relay 分支 catch 后补 finally：`if (tr && tr.status === "running") { traceAggDone(tr, false, chars, "interrupted(消费方断开)"); traceFinish(tr, "failed"); }`（与 fanout 分支同款幂等兜底）。
 - **验证**：`tests/relay-abort-finally.test.mjs` 6/6；relay 五套件全绿；重启后 live.json 该 session 回 seq 55337 done（原 55338 running 消失）、trace ring running=0。
 - **怎么撤销**：git revert 0e3a56f。
-- **关联**：2026-12-15 session-2b182fa7 实测（09:53:07 起 running、09:53:09 turn/end aborted(user)）。
+- **关联**：2026-12-15 session-<id> 实测（09:53:07 起 running、09:53:09 turn/end aborted(user)）。
 
 ---
 

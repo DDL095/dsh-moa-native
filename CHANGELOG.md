@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.7.5 (2026-12-16)
+
+Documentation and packaging follow-up.
+
+### Changed
+- **Docs**: wording and reference corrections in `GUIDE.md`, `docs/INTERFACES.md`, and `docs/RELAY-REVISION-LOG.md`.
+- **Relay patch helper**: `scripts/apply-pi-ai-relay-patch.mjs` also resolves the pi-ai target from the running Node installation; `tests/relay-recipe-check.mjs` uses the same lookup.
+
 ## 4.7.4 (2026-12-16)
 
 The round-2 review fixes: panel save-contract round-trip, relay metadata consistency, write-path integrity, plus doc/packaging alignment.
@@ -278,12 +286,11 @@ Repository front-page pass (community aesthetics + awesome-dsh-plugin submission
 
 ## 4.3.2 (2026-10-28)
 
-Repository front page, diagrams, and privacy history pass.
+Repository front page and diagrams pass.
 
 - **Chinese-first README homepage**: `README.md` is now the Chinese front page (GitHub renders it first); English lives in `README.en.md`, with language-switch links on both.
 - **Recommended-mode diagram** (`docs/recommended-mode.svg`): one-glance guide to the recommended combo — F mirror + 3-4 heterogeneous blank-injection refs + a single aggregator with the `agg_forrefsblank` parallel-plan discipline. The factory `default` stays Hermes-aligned (review-style refs with the default injection); the recommended combo is the advanced tier.
 - `architecture.svg` layout fix (parameter-card overflow in the bottom-right corner).
-- Repository history was squashed into a single clean import commit; working-tree and full-history scans confirm zero machine-local traces (usernames, local paths, session ids).
 
 ## 4.3.1 (2026-10-28)
 

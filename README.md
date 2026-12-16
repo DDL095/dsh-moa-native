@@ -120,7 +120,7 @@ The patch modifies an **upstream npm package**, so **any DSH / pi-ai upgrade inv
 dsh plugin --profile web add dsh-moa-native
 ```
 
-> ⚠ **npm notice** — the npm registry's `latest` may lag behind this README; this README documents the source-repo 4.7.4. If the command above installs an older version, use the GitHub Release tarball `dsh-moa-native-4.7.4.tgz` (or a source checkout) and install from that path.
+> ⚠ **npm notice** — the npm registry's `latest` may lag behind this README; this README documents the source-repo 4.7.5. If the command above installs an older version, use the GitHub Release tarball `dsh-moa-native-4.7.5.tgz` (or a source checkout) and install from that path.
 
 Restart the instance and refresh the browser. The config file lives at `<DSH_HOME>/profiles/<profile>/moa-native.config.json` — each profile keeps its own lineup (per-profile isolation since v4.5.3; earlier releases always read the `web` profile's file, so a Desktop-profile panel could overwrite your web config).
 

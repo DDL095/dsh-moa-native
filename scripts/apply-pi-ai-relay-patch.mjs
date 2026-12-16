@@ -27,8 +27,7 @@ import { execFileSync } from 'node:child_process';
 // ── 定位 pi-ai 的 transform-messages.js ──────────────────────────────────────
 const CANDIDATES = [
   path.join(os.homedir(), 'AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js'),
-  path.join('D:/Program Files/nodejs/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js'),
-  'D:/Program Files/nodejs/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js',
+  path.join(path.dirname(process.execPath), 'node_modules', '@deepseek-ai', 'dsh', 'node_modules', '@earendil-works', 'pi-ai', 'dist', 'api', 'transform-messages.js'),
 ];
 
 function findTarget() {

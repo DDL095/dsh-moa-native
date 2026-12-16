@@ -1,6 +1,6 @@
 {
   "name": "dsh-moa-native",
-  "version": "4.7.4",
+  "version": "4.7.5",
   "description": "Native Mixture-of-Agents for DeepSeek Harness — generation-time fusion: reference models advise, the acting model executes. Config-as-model recipes, per-route injection modules, workspace-isolated run traces, relay mode (serial model rotation with cross-model reasoning carry-over), and a global model-degeneration guard.",
   "type": "module",
   "main": "./host.mjs",

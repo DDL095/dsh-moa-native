@@ -113,7 +113,7 @@
 dsh plugin --profile web add dsh-moa-native
 ```
 
-> ⚠ **npm 提示** —— npm registry 的 `latest` 可能落后于本 README；本 README 写的是源仓 4.7.4。若上面的命令装到旧版，请用 GitHub Release tarball `dsh-moa-native-4.7.4.tgz`（或源仓检出）从该路径安装。
+> ⚠ **npm 提示** —— npm registry 的 `latest` 可能落后于本 README；本 README 写的是源仓 4.7.5。若上面的命令装到旧版，请用 GitHub Release tarball `dsh-moa-native-4.7.5.tgz`（或源仓检出）从该路径安装。
 
 重启实例并刷新浏览器。配置文件位于 `<DSH_HOME>/profiles/<profile>/moa-native.config.json`——**每个 profile 持有独立配置**（v4.5.3 起按 profile 隔离；更早版本固定读 web profile 的文件，桌面 Desktop profile 的面板会写穿生产 web 配置）。
 
