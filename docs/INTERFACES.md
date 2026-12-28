@@ -94,7 +94,7 @@ v4.4.0 超时终态(v4.4.0 用户裁定「不要让慢模型被抛弃」):refs �
 
 ## DSH 版本兼容矩阵与版本闸(engines.dsh)
 
-**声明**: `package.json` `engines.dsh = ">=0.2.1-rc.3 <0.4.0-0"`(2026-12-12 commit `4a2c0b1` 放宽上界以容纳 DSH 0.3.0-rc.1; 上界陷阱见下)。宿主闸 = dsh-app-boot `evaluatePluginCompatibility`(boot preflight 与 plugin_manager 安装/激活同一段代码执法): engines.dsh **单独决策**(忽略 peers)、`semver.satisfies(runtime, range, {includePrerelease:true})`、runtime 版本取自 **dsh-app-boot 包版本**; unmet 且无 exact 豁免 ⇒ 安装抛错 / boot 禁用该行(stderr `disabling profile plugin row …`, fail-loud 不静默)。豁免逃生舱 = `dsh plugin allow-version` / plugin_manager `set_version_exemption`(键=name@version × **精确** runtime, 须用户明确同意, 入审计)。
+**声明**: `package.json` `engines.dsh = ">=0.2.1-rc.3 <0.5.0-0"`(2026-12-28 0.4.0-rc.1 适配再放宽上界; 2026-12-12 commit `4a2c0b1` 曾放宽至 `<0.4.0-0` 以容纳 DSH 0.3.0-rc.1; 上界陷阱见下)。宿主闸 = dsh-app-boot `evaluatePluginCompatibility`(boot preflight 与 plugin_manager 安装/激活同一段代码执法): engines.dsh **单独决策**(忽略 peers)、`semver.satisfies(runtime, range, {includePrerelease:true})`、runtime 版本取自 **dsh-app-boot 包版本**; unmet 且无 exact 豁免 ⇒ 安装抛错 / boot 禁用该行(stderr `disabling profile plugin row …`, fail-loud 不静默)。豁免逃生舱 = `dsh plugin allow-version` / plugin_manager `set_version_exemption`(键=name@version × **精确** runtime, 须用户明确同意, 入审计)。
 
 **上界陷阱**: semver 排序 `0.3.0-rc.1 < 0.3.0` ⇒ 朴素 `<0.3.0` 会放行 0.3.0 的 prerelease; 封死 0.3.x 线必须 `<0.3.0-0`(dtg 探针 A6b 实证)。空串/`workspace:*` 的 engines.dsh ⇒ unmet。
 
@@ -108,7 +108,8 @@ v4.4.0 超时终态(v4.4.0 用户裁定「不要让慢模型被抛弃」):refs �
 | 4.7.2(GitHub tag `3378b66` 已推 2026-12-04 后; **无 Release / npm 未发**) | 同上(未改) | 0.2.3-alpha.3(沿用 4.7.1 实测基线) | 导出目标回到唯一发布仓 + 发布链加固; 代码面与 4.7.1 无差异 |
 | **4.7.3(GitHub tag v4.7.3 + Release 已建 2026-12-15; npm 未发)** | **`>=0.2.1-rc.3 <0.4.0-0`**(commit `4a2c0b1`, **上界放宽**, 见上「上界陷阱」) | **DSH 0.3.0-rc.2(生产运行时实测, 2026-12-14 22:08 起; 当前 pid 79300 自 23:50:38 持续运行; moa-native 加载零错误 / relay 出流正常)** | 终稿路 600s 超时定因修复(输出无限续写 + effort 丢失 + refs 无输出上限, commit `12a06c9`) + engines 上界放宽; **relay 串行模式配套**: 需打 pi-ai R-6 补丁(见 [RELAY-DSH-PATCH.md](RELAY-DSH-PATCH.md)) |
 | **4.7.4(GitHub tag v4.7.4 + Release 已建 2026-12-16; npm 未发)** | **`>=0.2.1-rc.3 <0.4.0-0`**(未改) | **DSH 0.3.0-rc.2(沿用 4.7.3 生产实测基线; 本版无运行时面改动)** | 第二轮审查修复 W1/W4/W5: 面板保存契约往返(W1)/ relay 派生态与 guidance 缓存键(W4)/ 写盘安全与完整性(W5) + 文档与发布物对齐(W6) |
-| **4.7.5(GitHub tag v4.7.5 + Release 已建 2026-12-16; npm 未发)** | **`>=0.2.1-rc.3 <0.4.0-0`**(未改) | **DSH 0.3.0-rc.2(沿用 4.7.3 生产实测基线; 本版无运行时面改动)** | 文档与打包跟进: 文档措辞与引用勘误; relay 补丁助手候选路径补充(按当前 Node 安装解析) |
+| **4.7.5(GitHub tag v4.7.5 + Release 已建 2026-12-16; npm 已发 2026-12-16)** | **`>=0.2.1-rc.3 <0.4.0-0`**(未改) | **DSH 0.3.0-rc.2(沿用 4.7.3 生产实测基线; 本版无运行时面改动)** | 文档与打包跟进: 文档措辞与引用勘误; relay 补丁助手候选路径补充(按当前 Node 安装解析) |
+| **4.8.0(GitHub tag v4.8.0 + Release 已建 2026-12-28; npm 未发)** | **`>=0.2.1-rc.3 <0.5.0-0`**(2026-12-28 上界放宽) | **DSH 0.4.0-rc.1(2026-12-27 10:35 首启验收 11/11 PASS; FB-07 启动横幅 moa-native 均 OK)** | DSH 0.4.0-rc.1 适配: 上界放宽 + `tests/rc1-compat.test.mjs` + rc.1 基线修复; 同批 Kimi Responses 思考复用 / 5m1h 缓存 TTL / §三十 toolUpdate 透传 / dock 轮询 perf |
 
 > ⚠️ **v4.6.4 发布物在 0.2.3-alpha.2/alpha.3 上启动即熔断**(2026-12-04 契约面审计发现): v4.6.4 tarball 打包于 2026-11-19/20, **早于**两批适配, 其中 `conn.requestRejection` 是无条件调用; 而 alpha.2 起该方法已被移除(alpha.3 全包 grep 零命中) ⇒ 每个 HTTP 请求抛 `TypeError` ⇒ safe-mode 连续 5 次 boot-fail ⇒ **HALTED**。`engines.dsh` 放行了该组合 ⇒ **版本闸不覆盖运行时 API 面**。本地运行位早已修好(11-24 能力检测 + 11-30 重试码), 但当时无版本号承载 ⇒ 装 4.6.4 的人踩熔断, 本机跑 4.6.4 却正常。**请用 4.7.1**(4.6.5 与 4.7.0 均未上 npm)。
 

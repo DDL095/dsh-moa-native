@@ -1,10 +1,12 @@
---- <HOME>/<DSH>/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js.bak-dsh-relay-20261212-194000	2026-12-12 19:40:00.400982300 +0800
-+++ <HOME>/<DSH>/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js	2026-12-12 19:40:05.416390100 +0800
-@@ -87,13 +87,28 @@
+diff --git "a/dist/api/transform-messages.js" "b/dist/api/transform-messages.js"
+index 6a364cb..a5340fd 100644
+--- "a/dist/api/transform-messages.js"
++++ "b/dist/api/transform-messages.js"
+@@ -87,13 +87,36 @@ export function transformMessages(messages, model, normalizeToolCallId) {
              const isSameModel = assistantMsg.provider === model.provider &&
                  assistantMsg.api === model.api &&
                  assistantMsg.model === model.id;
-+            // [dsh-relay-patch] 同一 provider+api 的跨模型路由(仅模型不同)仍可复用服务端加密推理(ec)
++            // [dsh-relay-patch] 同一 provider+api 的跨模型路由仍可复用受支持的 Responses 推理
 +            const isSameRoute = assistantMsg.provider === model.provider &&
 +                assistantMsg.api === model.api;
              const transformedContent = assistantMsg.content.flatMap((block) => {
@@ -14,14 +16,22 @@
                      // plain text makes the new model treat it as part of the visible reply.
 -                    if (!isSameModel)
 +                    if (!isSameModel) {
-+                        // [dsh-relay-patch] 跨模型: 仅当同一 provider+api 且携带 Responses 的加密推理
-+                        // (reasoning item 内 encrypted_content 非空)时保留, 由服务端解密校验;
-+                        // 其他厂商/协议的签名跨模型无效, 仍按上游原逻辑丢弃。
++                        // [dsh-relay-patch] 跨模型: 同 provider+api 才进入受支持推理的定向放行
 +                        if (!isSameRoute || !block.thinkingSignature)
 +                            return [];
 +                        try {
 +                            const parsedSig = JSON.parse(block.thinkingSignature);
-+                            if (parsedSig && parsedSig.type === "reasoning" && parsedSig.encrypted_content)
++                            if (!parsedSig || parsedSig.type !== "reasoning")
++                                return [];
++                            if (parsedSig.encrypted_content)
++                                return block;
++                            // [dsh-kimi-reasoning-replay] Kimi 不签发 encrypted_content，但端点实测会采用
++                            // 回放的 summary/content；只放行 kimi-coding/openai-responses 的非空可读推理。
++                            const isKimiResponses = model.provider === "kimi-coding" && model.api === "openai-responses";
++                            const hasReadableReasoning = [parsedSig.summary, parsedSig.content]
++                                .some((parts) => Array.isArray(parts) && parts.some((part) =>
++                                    part && typeof part.text === "string" && part.text.trim()));
++                            if (isKimiResponses && hasReadableReasoning)
 +                                return block;
 +                        }
 +                        catch (e) { /* 非 JSON 签名: 跨模型无效, 按丢弃处理 */ }

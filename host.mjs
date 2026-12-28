@@ -911,7 +911,7 @@ function loadConfig() {
 	/* §二十九 v4.3.8: model_modalities 影子层移除(用户裁定"多此一举"成立)——单一事实源=DSH 设置页
 	 * 模型条目的 inputModalities 编辑器(ModelInputTypes 组件); 目录错在源头修, 派生 30s 内自动跟随 */
 	if (j.model_modalities !== undefined) warnings.push("model_modalities 已移除(v4.3.8): 模型视觉声明请在 DSH 设置页·模型条目·输入类型处修正(单一事实源, 派生自动跟随)");
-	const inputModalities = j.inputModalities !== undefined ? normMods(j.inputModalities, "顶层") : null; /* 顶层广告终裁(default/直配) */
+	const toolUpdateOverride = (() => { const o = {}; const r = j.toolUpdateOverride; if (r === undefined) return o; if (r && typeof r === "object" && !Array.isArray(r)) { for (const [k, v] of Object.entries(r)) { if (v !== "addition-only" && v !== "in-history" && v !== "off") { warnings.push("toolUpdateOverride「" + k + "」非法值(只认 addition-only|in-history|off), 已忽略"); continue; } if (!/^[^/]+\/[^/]+$/.test(k)) { warnings.push("toolUpdateOverride 键应为 provider/model: " + k + ", 已忽略"); continue; } o[k] = v; } } else warnings.push("toolUpdateOverride 应为对象 {provider/model: 值}, 已忽略"); return o; })(); const inputModalities = j.inputModalities !== undefined ? normMods(j.inputModalities, "顶层") : null; /* 顶层广告终裁(default/直配); §三十 toolUpdateOverride 内联解析(不引外部函数: 提取式套件只切 loadConfig 也能独立跑) */
 	const cfg = {
 		mode,
 		recipe,
@@ -956,7 +956,7 @@ function loadConfig() {
 		subagentPolicy, /* §二十六 v27 */
 		guard: !(j.guard && typeof j.guard === "object" && j.guard.enabled === false), /* §五 序1 退化守卫总开关(缺省开; enabled:false=全链路旁路, 账本仍记 warn 类) */
 		inputModalities, /* §二十八 v4.3.7: 视觉模态顶层广告终裁(喂伪模型派生); §二十九: modelModalities 影子层已移除 */
-		debug: !!j.debug,
+		debug: !!j.debug, toolUpdateOverride, /* §三十: toolUpdate 能力覆盖(缺省 auto=读真实路由声明) */
 		/* M4.4 运行轨迹(内存 ring; 面板"运行轨迹"卡片数据源; false=全链路不记) */
 		trace: j.trace === false ? false : true,
 	};
@@ -1002,9 +1002,9 @@ const relayTurns = new Map(); /* sessionId -> {turnKey, s, turnSeq} */
  * 只做 relay 侧而不打 pi-ai 补丁 ⇒ 保留的 thinking 被 pi-ai 直接 `return []` ⇒ 推理全丢,
  * **比 flatten 更差** ⇒ 故此处自动探测标记, 探测不到就保持 flatten（fail-safe, 绝不比原来差）。
  * 探测结果缓存一次（进程内 pi-ai 不会热变）。 */
-let _piAiEcPatch = null;
-function piAiEcPatchPresent() {
-	if (_piAiEcPatch !== null) return _piAiEcPatch;
+let _piAiPatchState = null;
+function piAiPatchState() {
+	if (_piAiPatchState !== null) return _piAiPatchState;
 	const cands = [];
 	try {
 		const bin = process.argv[1];
@@ -1015,14 +1015,19 @@ function piAiEcPatchPresent() {
 	try {
 		cands.push(join(homedir(), "AppData", "Roaming", "npm", "node_modules", "@deepseek-ai", "dsh", "node_modules", "@earendil-works", "pi-ai", "dist", "api", "transform-messages.js"));
 	} catch (e) { /* 同上 */ }
-	_piAiEcPatch = false;
+	_piAiPatchState = { ec: false, kimi: false };
 	for (const p of cands) {
 		try {
-			if (readFileSync(p, "utf8").includes("[dsh-relay-patch]")) { _piAiEcPatch = true; break; }
+			const src = readFileSync(p, "utf8");
+			if (src.includes("[dsh-relay-patch]")) _piAiPatchState.ec = true;
+			if (src.includes("[dsh-kimi-reasoning-replay]")) _piAiPatchState.kimi = true;
+			if (_piAiPatchState.ec && _piAiPatchState.kimi) break;
 		} catch (e) { /* 该候选不存在, 继续 */ }
 	}
-	return _piAiEcPatch;
+	return _piAiPatchState;
 }
+function piAiEcPatchPresent() { return piAiPatchState().ec; }
+function piAiKimiReplayPatchPresent() { return piAiPatchState().kimi; }
 /* 【relay 启用闸门·2026-12-14】fail-closed 前置检查。
  *
  * 背景: relay 的跨模型 reasoning 沿袭**依赖 DSH 侧改动**(pi-ai 的 transform-messages.js 补丁)。
@@ -1082,6 +1087,22 @@ function blockHasEc(block) {
 		return !!(p && p.type === "reasoning" && p.encrypted_content);
 	} catch (e) { return false; }
 }
+/* Kimi Responses 没有 encrypted_content；只有 pi-ai 的 Kimi 定向补丁也在位时才保留可读摘要，
+ * 否则继续 flatten，避免 relay 保留后又被 pi-ai 丢弃。 */
+function blockHasKimiReadableReasoning(block) {
+	if (!block || typeof block !== "object") return false;
+	try {
+		const p = JSON.parse(block.thinkingSignature);
+		if (!p || p.type !== "reasoning") return false;
+		return [p.summary, p.content].some((parts) => Array.isArray(parts)
+			&& parts.some((part) => part && typeof part.text === "string" && part.text.trim()));
+	} catch (e) { return false; }
+}
+function blockHasNativeReplay(block, provider, api) {
+	if (blockHasEc(block)) return true;
+	return provider === "kimi-coding" && api === "openai-responses"
+		&& piAiKimiReplayPatchPresent() && blockHasKimiReadableReasoning(block);
+}
 function relayFlattenReasoning(messages, target) {
 	/* 【为什么分同模型/跨模型】(2026-12-12 用户裁定: 只在换模型时 flatten)
 	 * 同模型续步若也 flatten, 会把原生 reasoning 块主动降级成 text ⇒ 绕过 pi-ai 的签名保真重放
@@ -1099,6 +1120,7 @@ function relayFlattenReasoning(messages, target) {
 	const tm = target && typeof target.model === "string" ? target.model : "";
 	const canKeep = !!(tp && tm);
 	let kept = 0, flattened = 0;
+	let keptBlocks = 0; /* 观测口径: 原生保留的 reasoning 块数(跨模型块级保留也计入, 供 debug 日志如实显示) */
 	const msgs = messages.map((msg) => {
 		if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) return msg;
 		let keepNative = false;
@@ -1108,7 +1130,7 @@ function relayFlattenReasoning(messages, target) {
 		 * ⇒ 逐块决定: 同模型 ⇒ 整条保留(原行为); 跨模型 ⇒ 带 ec 的块保留原生, 其余照常 flatten。
 		 * replayState.blocks 与 msg.content 是 1:1 对应(DSH readReplayState 有 block count 校验),
 		 * 索引缺失时该块按"不带 ec"处理(fail-safe)。 */
-		let blockEcFlags = null;
+		let blockReplayFlags = null;
 		const src = msg.source && typeof msg.source === "object" ? msg.source : null;
 		const rs = src && src.replayState && typeof src.replayState === "object" ? src.replayState : null;
 		const rr = rs && rs.response && typeof rs.response === "object" ? rs.response : null;
@@ -1122,23 +1144,22 @@ function relayFlattenReasoning(messages, target) {
 			 * 同 provider+同 model ⇒ 同 route ⇒ 同 api)。api 字段缺失视为不可信 ⇒ 不保留。 */
 			if (rr && rr.provider === tp && typeof rr.api === "string" && rr.api) {
 				if (rr.model === tm) keepNative = true;
-				/* 【R-6 跨模型 ec 沿袭·2026-12-12】同 provider、仅 model 不同、且 pi-ai 侧已打 R-6 补丁
-				 * ⇒ 带 ec 的块保留原生, 让服务端解密沿袭。
-				 * 实测依据: MiniMax M4 ↔ M3.1-Flash 双向 8/8 命中、ec 自足 24/24; 而 GLM 的 ec 恒 null、
-				 * Kimi 无该键、Qwen 跨模型 ec 0/8(服务端整块丢) ⇒ 这些厂商天然不满足条件, 自动落回
-				 * flatten(明文降级), 因此本分支**不需要厂商白名单**。
+				/* 同 provider、仅 model 不同、且 pi-ai 侧补丁在位 ⇒ 保留受支持的原生 reasoning。
+				 * MiniMax 走 encrypted_content；Kimi 另有专用标记且只放行非空 summary/content。
+				 * GLM/Qwen 等不满足条件的块仍 flatten，不向其它厂商扩大信任面。
 				 * 未打 pi-ai 补丁时 piAiEcPatchPresent() 为 false ⇒ 全部照常 flatten(fail-safe)。 */
 				else if (piAiEcPatchPresent() && Array.isArray(rs.blocks)) {
-					blockEcFlags = rs.blocks.map((rb) => blockHasEc(rb));
+					blockReplayFlags = rs.blocks.map((rb) => blockHasNativeReplay(rb, tp, rr.api));
 				}
 			}
 		}
-		if (keepNative) { kept += 1; return relabel(msg); }
+		if (keepNative) { kept += 1; keptBlocks += msg.content.filter((b) => b && b.type === "reasoning").length; return relabel(msg); }
 		let changed = false;
 		const nc = [];
 		msg.content.forEach((b, idx) => {
-			/* 【R-7 块级】该块带 ec 且 pi-ai 已打补丁 ⇒ 保留原生(不 flatten), 让服务端解密沿袭 */
-			if (blockEcFlags && blockEcFlags[idx] && b && b.type === "reasoning") {
+			/* 该块具有本路由受支持的原生回放载体 ⇒ 保留，不 flatten。 */
+			if (blockReplayFlags && blockReplayFlags[idx] && b && b.type === "reasoning") {
+				keptBlocks += 1;
 				nc.push(b);
 				return;
 			}
@@ -1157,10 +1178,10 @@ function relayFlattenReasoning(messages, target) {
 			} else nc.push(b);
 		});
 		if (changed) return { ...msg, content: nc };
-		/* 内容未变(跨模型 ec 块全保留无 flatten): 改写真路由保 replayState; 无 ec 标记则原样 */
-		return blockEcFlags ? relabel(msg) : msg;
+		/* 内容未变(跨模型块全保留无 flatten): 改写真路由保 replayState; 无回放标记则原样 */
+		return blockReplayFlags ? relabel(msg) : msg;
 	});
-	return { msgs, kept, flattened };
+	return { msgs, kept, flattened, keptBlocks };
 }
 /* 【★历史 reasoning 字段诊断·2026-12-12】pi-ai 的 openai-completions 有三个 reasoning 字段:
  * ["reasoning_content","reasoning","reasoning_text"]。Kimi 只认前两个, **reasoning_text 被静默丢弃**
@@ -2626,14 +2647,14 @@ function makePseudoAdapter(ctx) {
 		imageRequestTarget(_provider, _model, image) { return image; },
 		listModels() { return Promise.resolve(buildPseudoModels().map((m) => ({ ...m }))); },
 		async resolveModel(provider, model) {
-			const resolved = pseudoResolved(provider, model);
+			const resolved = Object.assign(pseudoResolved(provider, model), await pseudoCapabilityFields(ctx, model));
 			const win = await pseudoAggContextWindow(ctx, model); /* v22-A2: 目录条目同源 window */
 			/* §二十八: 模态异步新鲜(快照刷新后重算), 覆盖同步形态的保守值 */
 			const mods = await pseudoModsAsync(ctx, model);
 			return { ...resolved, inputModalities: mods, ...(win ? { context: { contextWindow: win } } : {}) };
 		},
 		async prepareCall(provider, model) {
-			const resolved = pseudoResolved(provider, model);
+			const resolved = Object.assign(pseudoResolved(provider, model), await pseudoCapabilityFields(ctx, model));
 			/* §十九 v22-A: contextWindow=生效配方 agg 真实模型窗口; 请求侧链 preparedCall.context.
 			 * contextWindow → agent-loop:1262 → request/context → contextPressure 分母 → GUI 圈。 */
 			const win = await pseudoAggContextWindow(ctx, model);
@@ -3087,7 +3108,7 @@ function apply(ctx) {
 			})();
 			if (gateBypass) {
 				return (async function* () {
-					let s;
+					let s; try { toolUpdateObsRecord(cfg, options, "bypass", await servingToolCapability(ctx, agg.provider, agg.model)); } catch { /* 观测不影响主链路 */ }
 					/* W1.5-b(2026-12-05): agg 直调补 ALS 打标(note="moa-native/agg")
 					 * 只包住 ctx.llm.stream 这一次调用(最小作用域)⇒ refs 不会被误记成 agg。
 					 * 保持原 catch 兜底语义(带 effort 的 resolveCallConfig 失败 ⇒ 退回裸调用)。 */
@@ -3134,7 +3155,7 @@ function apply(ctx) {
 						yield { type: "finish", reason: { kind: "error", failure: { code: "RELAY_RESOLVE", message: cur.err } } };
 						return;
 					}
-					const a = cur.ok;
+					const a = cur.ok; try { toolUpdateObsRecord(cfg, options, "relay", await servingToolCapability(ctx, a.provider, a.model)); } catch { /* 观测不影响主链路 */ }
 					/* 段级 effort 优先于模型串的 @effort 后缀(段配置显式声明 > 字符串隐式约定) */
 					const eff = subEffortOverride || pick.effort || a.effort || "";
 					const doPass = pickRc.passReasoning !== false; /* recipe 档 ⇒ 用目标配方的平移设置 */
@@ -3142,7 +3163,7 @@ function apply(ctx) {
 					const msgs = fr.msgs;
 					if (cfg.debug) {
 						const thN = (options.messages || []).reduce((n, m) => n + (m && m.role === "assistant" && Array.isArray(m.content) ? m.content.filter((b) => b && b.type === "reasoning" && b.text).length : 0), 0);
-						log(cfg, "info", "relay 第 " + pick.step + " 步 → " + pick.phase + "(" + a.model + (eff ? "@" + eff : "") + ") 平移=" + doPass + " 历史reasoning=" + thN + "块" + (doPass ? " 原生保留=" + fr.kept + "条 转text=" + fr.flattened + "块" : "") + " 轮=" + pick.turnSeq, options.sessionId);
+						log(cfg, "info", "relay 第 " + pick.step + " 步 → " + pick.phase + "(" + a.model + (eff ? "@" + eff : "") + ") 平移=" + doPass + " 历史reasoning=" + thN + "块" + (doPass ? " 原生保留=" + (Number.isFinite(fr.keptBlocks) ? fr.keptBlocks : fr.kept) + "条 转text=" + fr.flattened + "块" : "") + " 轮=" + pick.turnSeq, options.sessionId);
 					}
 					const fw = { ...options, provider: a.provider, model: a.model, ...(eff ? { reasoningEffort: eff } : {}), messages: msgs, purpose: MOA_INNER_PURPOSE };
 					let chars = 0, finErr = null, usage = null;
@@ -3193,7 +3214,7 @@ function apply(ctx) {
 				})();
 			}
 			return (async function* () {
-				/* v23: roster 纳入指纹(配方+阵容+agg)——防同消息异配方缓存串味 */
+				try { toolUpdateObsRecord(cfg, options, "fanout", await servingToolCapability(ctx, agg.provider, agg.model)); } catch { /* 观测不影响主链路 */ } /* v23: roster 纳入指纹(配方+阵容+agg)——防同消息异配方缓存串味 */
 				/* v3.8 缓存键归一: tiered 档 rosterKey=recipe+mode+agg(refs 段删除——拍位阵容随 beat 合法漂移,
 				 * 保留则谐波拍写入的缓存冻结步查不到=同 turn 断链); agg 段保留(v23 防串味不收窄) */
 				const __gk = JSON.stringify([mode, effRefs, effAgg, effAggInjName, E]); const rosterKey = E.tiered
@@ -4009,7 +4030,7 @@ function apply(ctx) {
 				},
 			});
 		});
-			console.log("[moa-native] panel.json HTTP 端点已注册(v8 数据直读通道+efforts 惰性端点+trace 归档读取+live dock+eval 盲测)");
+			console.log("[moa-native] panel.json HTTP 端点已注册(v8 数据直读通道+efforts 惰性端点+trace 归档读取+live dock+eval 盲测)"); try { ctx.effect(() => webServer.register({ kind: "exact", path: "/moa-native/toolupdate.json", handler: async (req, res) => { if (connGuard(req, res)) return; let body; try { body = JSON.stringify(await buildToolUpdateTable(ctx)); } catch (e) { body = JSON.stringify({ ok: false, error: errText(e) }); } res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(body); } })); } catch (e) { console.error("[moa-native] toolupdate.json 端点注册失败: " + errText(e)); }
 		});
 	} catch (e) { console.error("[moa-native] panel.json 端点注册失败: " + errText(e)); }
 
@@ -4185,3 +4206,126 @@ function apply(ctx) {
  *     所以「可选」只能靠**运行期 ctx.inject** 实现。 */
 const inject = ["llm", "tools"];
 export { apply, inject, name }; let __moaAtomicSeq = 0; function moaAtomicWrite(file, data) { __moaAtomicSeq += 1; const tmp = file + ".tmp-" + process.pid + "-" + Date.now() + "-" + __moaAtomicSeq; writeFileSync(tmp, data, "utf8"); renameSync(tmp, file); }
+/* ── §三十: toolUpdate / systemPromptUpdate 能力声明(2026-12-25) ─────────────
+ * dsh-llm 的 projectToolUpdates(messages, tools, modelInfo.toolUpdate, toolHistory) 按 route 声明分流:
+ * 有 toolUpdate → 后加的 tool 以 deferLoading:true 声明 + developer tool-addition 消息追加(保前缀);
+ * 无声明 → 整份 tools 重发 + 剥 developer。声明位 = adapter resolveModel()/prepareCall() 的
+ * LlmResolvedModelInfo.toolUpdate/systemPromptUpdate(dsh-llm index.ts:804-836, 992-993)。
+ * 本段: 伪模型 → 真实 serving 路由(agg; relay 逐段)的声明, ctx.llm.resolveModelInfo 实时读(不缓存),
+ * 只在真实路由自己声明时才给伪模型同值(auto, 绝不凭空声明); toolUpdateOverride 可逐 route 覆盖。
+ * ⚠ 机制边界(2026-12-25 源码核实): moa-native 的 llm/stream 监听器对 PSEUDO 短接 waterfall(不调
+ *   next()) ⇒ 伪模型 modelInfo 不进 dsh-llm adapterStream 的 projectToolUpdates(唯一调用点
+ *   index.ts:1106) ⇒ 此声明=元数据层(可观测/request-context), 不改变发往 provider 的请求;
+ *   真投影由内层真实 route 的 adapter 自己的 modelInfo 决定(见 toolupdate.json 的分层)。
+ * 位置: 本段整体置于文件末尾(export 之后) —— 行号零位移纪律(审计报告 424 处行级引用 + verify-v49
+ *   C5/C9 符号:行号对账依赖既有行号)。函数声明提升, const 在模块求值末初始化, apply 之后才被调用。 */
+const TOOL_UPDATE_MODES = ["addition-only", "in-history"];
+function toolUpdateOverrideOf(cfg, provider, model) {
+	const ov = cfg && cfg.toolUpdateOverride;
+	if (!ov) return "auto";
+	const k = String(provider) + "/" + String(model);
+	return Object.prototype.hasOwnProperty.call(ov, k) ? ov[k] : "auto";
+}
+async function routeToolCapability(ctx, provider, model) {
+	/* 真实 route 自己的声明(dsh-llm normalizeModelInfo 已校验; 这里再收紧取值, 非法值按无声明) */
+	let toolUpdate, systemPromptUpdate;
+	try {
+		const m = await ctx.llm.resolveModelInfo(provider, model);
+		if (m && TOOL_UPDATE_MODES.includes(m.toolUpdate)) toolUpdate = m.toolUpdate;
+		if (m && m.systemPromptUpdate === "in-history") systemPromptUpdate = "in-history";
+	} catch { /* 路由解析失败 → 无声明(fail-safe: 不凭空声明) */ }
+	return { ...(toolUpdate ? { toolUpdate } : {}), ...(systemPromptUpdate ? { systemPromptUpdate } : {}) };
+}
+function applyToolUpdateOverride(cap, ov) {
+	/* 只作用于伪模型声明层: off=撤 toolUpdate; 补值=改/补声明; systemPromptUpdate 始终随真实路由 */
+	const out = { ...cap };
+	if (ov === "off") delete out.toolUpdate;
+	else if (ov === "addition-only" || ov === "in-history") out.toolUpdate = ov;
+	return out;
+}
+async function servingToolCapability(ctx, provider, model) {
+	const cfg = loadConfig();
+	const raw = await routeToolCapability(ctx, provider, model);
+	const ov = toolUpdateOverrideOf(cfg, provider, model);
+	const eff = applyToolUpdateOverride(raw, ov);
+	return { provider, model, toolUpdate: eff.toolUpdate || null, systemPromptUpdate: eff.systemPromptUpdate || null, rawToolUpdate: raw.toolUpdate || null, rawSystemPromptUpdate: raw.systemPromptUpdate || null, override: ov };
+}
+function pseudoCapabilitySources(cfg, pseudoModel) {
+	/* 与 pseudoAggContextWindow 同款配方解析: 伪 model 名命中配方 > 面板选定 cfg.recipe > 顶层直配 */
+	const R = (cfg.recipes && cfg.recipes[pseudoModel]) || (cfg.recipe && cfg.recipes[cfg.recipe]) || null;
+	const nrm = (R && R.relay && typeof R.relay === "object") ? relayChainNormalize(R.relay) : null;
+	if (nrm && nrm.ok) return { kind: "relay", srcs: nrm.cfg.chain.map((s, i) => ({ role: "seg" + (i + 1), entry: s.model })), refs: [] };
+	return { kind: "fanout", srcs: [{ role: "aggregator", entry: R ? R.aggregator : cfg.aggregator }], refs: (R ? R.refs : cfg.refs) || [] };
+}
+async function pseudoCapabilityDecl(ctx, pseudoModel) {
+	/* 伪模型的 static 声明: 所有 serving 段一致才声明(relay 多段取交集; 不一致/任一段解析失败→不声明)。
+	 * 每请求重新解析(不缓存死): 链切段时伪模型无法预知当前段, 故取交集; 当前段能力见 per-request 观测。 */
+	const cfg = loadConfig();
+	const { kind, srcs } = pseudoCapabilitySources(cfg, pseudoModel);
+	const per = [];
+	for (const s of srcs) {
+		const c = checkedResolve(s.entry, readSlots(), s.role);
+		if (c.err) { per.push({ role: s.role, entry: String(s.entry), error: c.err, toolUpdate: null, systemPromptUpdate: null, override: "auto" }); continue; }
+		per.push({ role: s.role, ...(await servingToolCapability(ctx, c.ok.provider, c.ok.model)) });
+	}
+	const agree = (key) => (per.length > 0 && per.every((x) => x[key] === per[0][key])) ? per[0][key] : null;
+	const decl = {};
+	if (agree("toolUpdate")) decl.toolUpdate = agree("toolUpdate");
+	if (agree("systemPromptUpdate")) decl.systemPromptUpdate = agree("systemPromptUpdate");
+	return { kind, per, decl };
+}
+const __toolUpdateAudited = new Set();
+async function pseudoCapabilityFields(ctx, pseudoModel) {
+	/* 供 resolveModel/prepareCall 展开进 LlmResolvedModelInfo(只带合法取值, 非法值会被 dsh-llm 抛 INVALID_MODEL_INFO) */
+	try {
+		const d = await pseudoCapabilityDecl(ctx, pseudoModel);
+		const sig = pseudoModel + "|" + JSON.stringify(d.decl) + "|" + JSON.stringify(d.per.map((x) => [x.role, x.provider, x.model, x.toolUpdate, x.systemPromptUpdate, x.override]));
+		if (!__toolUpdateAudited.has(sig)) {
+			__toolUpdateAudited.add(sig);
+			console.log("[moa-native] toolUpdate 能力声明: " + pseudoModel + " → " + (d.decl.toolUpdate ? "toolUpdate=" + d.decl.toolUpdate : "toolUpdate=—") + ", " + (d.decl.systemPromptUpdate ? "systemPromptUpdate=" + d.decl.systemPromptUpdate : "systemPromptUpdate=—") + " | serving: " + d.per.map((x) => x.role + "=" + (x.provider ? x.provider + "/" + x.model : "解析失败") + (x.toolUpdate ? "(" + x.toolUpdate + ")" : "(—)")).join(", "));
+		}
+		return d.decl;
+	} catch { return {}; }
+}
+const TOOL_UPDATE_OBS_MAX = 40; /* 每请求透传观测 ring 容量(初版占位值, 待长链路验证后审视) */
+const toolUpdateObsRing = [];
+function toolUpdateInputsOf(options) {
+	/* 拦截器转发给内层真实 route 的工具更新投影输入(只读快照, 证明 deferLoading/developer 块原样保留) */
+	const tools = Array.isArray(options && options.tools) ? options.tools : [];
+	const msgs = Array.isArray(options && options.messages) ? options.messages : [];
+	let developerMessages = 0, toolAdditionBlocks = 0, toolRemovalBlocks = 0;
+	for (const m of msgs) {
+		if (!m || m.role !== "developer" || !Array.isArray(m.content)) continue;
+		developerMessages++;
+		for (const b of m.content) { if (b && b.type === "tool-addition") toolAdditionBlocks++; else if (b && b.type === "tool-removal") toolRemovalBlocks++; }
+	}
+	const th = options && options.toolHistory;
+	return { tools: tools.length, deferLoading: tools.filter((t) => t && t.deferLoading === true).length, developerMessages, toolAdditionBlocks, toolRemovalBlocks, toolHistory: !!th, toolHistoryUpdates: th && Array.isArray(th.updates) ? th.updates.length : 0 };
+}
+function toolUpdateObsRecord(cfg, options, branch, cap) {
+	const inputs = toolUpdateInputsOf(options);
+	const rec = { ts: Date.now(), sessionId: (options && options.sessionId) || null, pseudo: String((options && options.model) || ""), branch, route: cap.provider + "/" + cap.model, toolUpdate: cap.toolUpdate || null, systemPromptUpdate: cap.systemPromptUpdate || null, override: cap.override, inputs };
+	try { toolUpdateObsRing.push(rec); if (toolUpdateObsRing.length > TOOL_UPDATE_OBS_MAX) toolUpdateObsRing.shift(); } catch { /* noop */ }
+	if (cfg && cfg.debug) log(cfg, "info", "toolUpdate 透传[" + branch + "]: " + rec.pseudo + " → " + rec.route + " 声明=" + (rec.toolUpdate || "—") + " | tools=" + inputs.tools + " deferLoading=" + inputs.deferLoading + " developer=" + inputs.developerMessages + " tool-addition=" + inputs.toolAdditionBlocks + " tool-removal=" + inputs.toolRemovalBlocks + " toolHistory=" + (inputs.toolHistory ? "有(" + inputs.toolHistoryUpdates + ")" : "无"), rec.sessionId || undefined);
+	return rec;
+}
+async function buildToolUpdateTable(ctx) {
+	/* 静态表: 全部伪模型(default + recipes)→ 真实 serving 路由 → resolved toolUpdate/systemPromptUpdate;
+	 * refs 各自 route 单列(仅观测, 不参与伪模型声明)。 */
+	const cfg = loadConfig();
+	const ids = ["default"].concat(Object.keys(cfg.recipes || {}).filter((k) => !PSEUDO_RESERVED.includes(k)));
+	const rows = [];
+	for (const id of ids) {
+		const d = await pseudoCapabilityDecl(ctx, id);
+		const src = pseudoCapabilitySources(cfg, id);
+		const refs = [];
+		for (const r of src.refs) {
+			const e = (r && typeof r === "object") ? r.model : r;
+			const c = checkedResolve(e, readSlots(), "ref");
+			if (c.err) { refs.push({ role: "ref", entry: String(e), error: c.err }); continue; }
+			refs.push({ role: "ref", ...(await servingToolCapability(ctx, c.ok.provider, c.ok.model)) });
+		}
+		rows.push({ pseudo: id, kind: d.kind, declared: { toolUpdate: d.decl.toolUpdate || null, systemPromptUpdate: d.decl.systemPromptUpdate || null }, serving: d.per, refs });
+	}
+	return { ok: true, ts: Date.now(), note: "declared=伪模型声明(元数据层); serving/refs=真实路由自身声明(内层投影依据)", override: cfg.toolUpdateOverride || {}, rows, recentRequests: toolUpdateObsRing.slice(-20) };
+}

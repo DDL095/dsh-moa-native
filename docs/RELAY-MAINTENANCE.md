@@ -619,9 +619,10 @@ node scripts/run-all-suites.mjs         # 基线 25/29
 
 **已知基线失败（非本次引入）**：`verify-v13` / `verify-v28` / `verify-v46-production-canary` / `verify-v49-citations` —— **stash 掉改动后同样失败** ⇒ 既有基线，不阻塞。
 
-**生产侧验证信号**：relay 日志里的 `原生保留=N条 转text=M块`。
-- 同模型续步 ⇒ N 应随历史增长
-- 跨模型切换那一步 ⇒ M 应增加
+**生产侧验证信号**：relay 日志里的 `原生保留=N条 转text=M块`（2026-12-22 更正旧口径：旧文写「跨模型转 text 应增加」是未打补丁时代的预期）。
+- 同模型续步 ⇒ N 随历史增长
+- **跨模型切换那一步**（MiniMax 带 ec / Kimi 带非空 summary 且补丁在位）⇒ **原生保留增加、转text 不增加**（对应 `relayFlattenReasoning` 返回 `flattened=0`）；
+- 若跨模型切换时 `转text` 增加 ⇒ 说明补丁未在位（L1 fail-safe 自动降级压平防丢）或该块缺 ec / summary 为空。注意：L1 保留不等于 pi-ai 内存模块已打补丁——pi-ai 补丁靠重启加载（详见 `KIMI-RELAY-PROBE-MAINTENANCE.md`）。
 
 > ⚠️ **升级后首启必须重验这个计数**：`DIGEST_SEED` v1→v2 会让历史 prefix digest 失效 ⇒ 计数可能掉 ⇒ 掉了说明 prefix-binding 行为变了，要查。
 
@@ -638,6 +639,7 @@ node scripts/run-all-suites.mjs         # 基线 25/29
 | **规范文档** | 本文件 `docs/RELAY-MAINTENANCE.md` | 规则、矩阵、决策表、陷阱 |
 | **修订日志** | `docs/RELAY-REVISION-LOG.md` | 每条本地修订：改了什么 / 为什么 / 在哪一行 / 怎么验 / 怎么撤销 |
 | **锚点体检脚本** | `scripts/relay-anchor-check.mjs` | 升级后一键查「我改的锚点还在不在、上下文有没有漂移」 |
+| **统一维护/感受探针 + 手册** | `scripts/verify-kimi-relay-probes.mjs` + `docs/KIMI-RELAY-PROBE-MAINTENANCE.md` | `--static`（已挂 manifest script 靶随每次 `replay --check` 自动跑）/ `--live`（真 API 交接暗号 + 5m 缓存命中）/ `--trace` / `--all` |
 
 **升级后重放流程**：
 
@@ -654,15 +656,22 @@ node scripts/run-all-suites.mjs         # 基线 25/29
 
 **生产配置**：`~/.dsh/profiles/web/moa-native.config.json`
 
+当前生产有 5 个 relay 配方（`relay-M4轮换` / `relay-GLM轮换` / `relay-Qwen轮换` / `relay-M4DS轮换` / `relay-Kimi轮换`），以运行位文件实时内容为准。示例 `relay-Kimi轮换`（2026-12-22 核对）：
+
 ```json
 {
-  "minimax审查定调模式": {
-    "chain": [
-      { "model": "minimax-cn-direct/MiniMax-M4", "turns": 3, "effort": "max" },
-      { "model": "minimax-cn-direct/MiniMax-M3.1-Flash", "turns": 7, "effort": "high" }
-    ],
-    "passReasoning": true,
-    "debug": true
+  "relay-Kimi轮换": {
+    "refs": [],
+    "aggregator": "kimi-coding/k3.2-flash@high",
+    "mode": "F",
+    "debug": true,
+    "relay": {
+      "chain": [
+        { "model": "kimi-coding/k3.1-pro", "turns": 3, "effort": "max" },
+        { "model": "kimi-coding/k3.2-flash", "turns": 7, "effort": "high" }
+      ],
+      "passReasoning": true
+    }
   }
 }
 ```
@@ -671,9 +680,14 @@ node scripts/run-all-suites.mjs         # 基线 25/29
 
 | provider | api | baseURL |
 |---|---|---|
-| `minimax-cn-direct` | anthropic-messages | `https://api.minimaxi.com/anthropic` |
-| `qwen-token-plan-openai` | openai-completions | `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` |
-| `kimi-coding` / `zai-coding-cn` / `internlm-discovery` / `stepfun` | openai-completions | 各自 |
+（2026-12-22 按运行位 `cordis.patch.yml` 实测更正：下列四家 relay provider 当前均为 `openai-responses`；`RELAY-MAINTENANCE.md` 早前 `anthropic-messages`/`openai-completions` 记载为历史状态）
+
+| provider | api（当前实测） | baseURL |
+|---|---|---|
+| `minimax-cn-direct` | openai-responses | `https://api.minimaxi.com/v1` |
+| `qwen-token-plan-openai` | openai-responses | `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` |
+| `kimi-coding` | openai-responses | `https://api.kimi.com/coding/v1` |
+| `zai-coding-cn` | openai-responses | `https://open.bigmodel.cn/api/v1` |
 
 **★ 同一 provider 下可用的其他端点**（实测 200，2026-12-12）：
 

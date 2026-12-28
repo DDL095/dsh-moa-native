@@ -80,3 +80,34 @@
 |---|---|---|---|---|
 | `RELAY_QUADRANT_*`（象限记录器） | 见 `scripts/relay-quadrant-recorder.mjs` 顶部常量 | 脚本内 | 设计值 | 口径表见 `GUIDE.md` §5.9 |
 | pi-ai 补丁锚点期望 | A=1 / B=1 | `scripts/apply-pi-ai-relay-patch.mjs` | 实测调优值 | 锚点须在目标文件中唯一；见 `docs/RELAY-DSH-PATCH.md` |
+
+
+### Kimi / relay 统一探针参数（2026-12-22，`scripts/verify-kimi-relay-probes.mjs`）
+
+| 名称 | 值 | 位置 | 档位 | 依据 | 变更 |
+|---|---|---|---|---|---|
+| `API_TIMEOUT_MS_DEFAULT` | 90000 ms | 脚本常量区（可 `--timeout-ms` 覆盖，下限 5000） | 设计值 | 单次 pi-ai 流式请求硬超时（`withTimeout` + `AbortSignal` 双保险），防升级脚本无限挂起 | 2026-12-22 |
+| `SUBPROC_TIMEOUT_MS` | 120000 ms | 脚本常量区 | 设计值 | `--static` 子脚本（patch-check/selftest/anchor）单次超时上限 | 2026-12-22 |
+| `TURN1_MAX_ATTEMPTS` | 3 次 | 脚本常量区 | 实测调优值 | Pro 首轮未自发调用 `read_file` 时的重试上限（pi-ai 工具走 system `toolsAdded`，仍给 3 次容错） | 2026-12-22 |
+| `TURN1_REASONING_EFFORT` / `FLASH_REASONING_EFFORT` | `high` / `low` | 脚本常量区 | 实测调优值 | Pro 用 high 保证产 summary + toolCall；Flash 验收与缓存探针用 low 省 token | 2026-12-22 |
+| `PROBE_MAX_TOKENS` | 8192 | 脚本常量区 | 设计值 | 单次响应 maxTokens（覆盖思考+正文） | 2026-12-22 |
+| `CACHE_FILLER_REPEATS` | 50（约 2200+ tokens 前缀） | 脚本常量区 | 实测调优值 | 前缀必须超过隐式缓存最小分块粒度（实测 114 tok 不命中、1951 tok 命中），且开头带随机 nonce 防跨次缓存污染 | 2026-12-22 |
+| `CACHE_HIT_MIN_TOKENS` | 1000 tokens | 脚本常量区 | 实测调优值 | 第 2 发 `usage.cacheRead` 下限（实测命中 1749~1951） | 2026-12-22 |
+| `TRACE_MAX_SESSIONS_REPORT` | 5 个 | 脚本常量区 | 设计值 | `--trace` 无 `--sid` 时最多报告最近 N 个候选会话 | 2026-12-22 |
+| 退出码 `0 / 1 / 2 / 64` | `0` 全过 / `1` 补丁 MISSING 或断言失败 / `2` DRIFT 或切片环境错（`--trace` 单跑时含「无样本」）/ `64` 参数错 | 脚本约定 | 设计值 | 与 `local-patch-manifest.json` `script.exitMap`（`0→APPLIED,1→MISSING,2→DRIFT`）严格对齐 | 2026-12-22 |
+| 升级脚本探针状态文件 | 正式 `~/.dsh/kimi-relay-probe-last.json`（报告 `*-last-report.json`）；DryRun `kimi-relay-probe-dryrun*.json` | `update-web-unattended.ps1` | 设计值 | DryRun 与正式状态文件隔离，防测试覆盖线上验收凭据 | 2026-12-22 |
+
+
+## toolUpdate / systemPromptUpdate 能力声明（2026-12-25，§三十）
+
+| 名称 | 值 | 位置 | 档位 | 依据 | 变更 |
+|---|---|---|---|---|---|
+| `TOOL_UPDATE_OBS_MAX` | 40 | host.mjs §三十 常量区（文件末尾） | 初版占位值 | 每请求透传观测 ring 容量；`toolupdate.json` 只回显最近 20 条 | 2026-12-25 初版 |
+| `TOOL_UPDATE_MODES` | `["addition-only","in-history"]` | 同上 | 官方参数引用 | dsh-llm `LlmResolvedModelInfo.toolUpdate` 合法取值（types.ts:442-465） | 2026-12-25 |
+
+| 配置键 | 取值 | 缺省 | 说明 |
+|---|---|---|---|
+| `toolUpdateOverride` | `{"<provider>/<model>": "addition-only"｜"in-history"｜"off"}` | `{}`（auto） | **顶层键**。逐真实 route 覆盖**伪模型声明**：off=撤 toolUpdate；补值=改/补声明；`systemPromptUpdate` 始终随真实路由。非法值/坏键只 warn 不拒绝启动。⚠ 只改伪模型声明（元数据层），**不改变发往 provider 的请求** |
+
+- 伪模型声明 = 全部 serving 段一致才声明（非 relay 取 aggregator；relay 取 chain 交集；不一致或任一段解析失败 → 不声明）；refs 各自 route 单列，仅观测。
+- 观测：三条转发分支（bypass / relay / fanout）逐请求记 `toolUpdateObsRecord`（tools / deferLoading / developer 消息 / tool-addition / tool-removal / toolHistory 计数）；`GET /moa-native/toolupdate.json` 输出静态表 + 最近请求。

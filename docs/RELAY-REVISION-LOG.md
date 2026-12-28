@@ -39,6 +39,26 @@
 - 怎么撤销: git revert `4746211` 的该 hunk（**注意：撤销会恢复泄漏**，不建议）
 - 关联: §6；commit `4746211`
 
+## R-9 Kimi 跨模型可读摘要放行
+
+- 状态: active
+- 落点: `pi-ai/dist/api/transform-messages.js` :: `transformMessages` :: `[dsh-kimi-reasoning-replay]`
+- 改了什么: 跨模型 thinking 的放行条件由「`encrypted_content` 非空」扩为「`encrypted_content` 非空 **或**(`kimi-coding` + `openai-responses` 且 reasoning item 的 `summary`/`content` 非空)」。
+- 为什么: Kimi 不签发加密思考(响应无 `encrypted_content`),但实测会采用回放的可读摘要(代号探针 Pro/Flash 均命中)⇒ 原条件对 Kimi 永远不放行,跨模型思考必丢。
+- 怎么验: `node scripts/apply-pi-ai-relay-patch.mjs --selftest`(27 例,Kimi 3 例+其它 24 例);`node tests/relay-relabel-production-test.mjs`(7/7)。
+- 怎么撤销: `node scripts/apply-pi-ai-relay-patch.mjs --revert`,或 git revert 本次 commit。
+- 关联: `docs/2026-12-22-kimi-responses-reuse.md`;manifest id `pi-ai-relay-ec-r6`
+
+## R-10 Kimi 缓存 TTL 映射(禁 24h/30m)
+
+- 状态: active
+- 落点: `pi-ai/dist/api/openai-responses.js` :: `getPromptCacheRetention` / `getPromptCacheOptions` :: `[dsh-kimi-cache-ttl]`
+- 改了什么: 两函数增加 `model` 形参;`kimi-coding` ⇒ `prompt_cache_retention` 恒不发,`prompt_cache_options` = `{mode:"implicit", ttl: long?"1h":"5m"}`;其它 provider 行为逐字不变。
+- 为什么: Kimi 只接受 implicit/5m/1h;通用映射会把 `long` 译成 OpenAI 专有的 `24h`(实测 400「prompt_cache_retention is not supported」)或 `30m`。
+- 怎么验: `node scripts/apply-pi-ai-relay-patch.mjs --selftest`(TTL 6 例);另用一次性出网探针实测(short=5m / long=1h)。
+- 怎么撤销: `node scripts/apply-pi-ai-relay-patch.mjs --revert`。
+- 关联: R-9；`docs/2026-12-22-kimi-responses-reuse.md`
+
 ## R-3 标签逃逸检测
 
 - 状态: active

@@ -150,3 +150,78 @@ cp transform-messages.js.bak-dsh-relay-<时间戳> transform-messages.js
 2. **README 需明示** —— 已在 `release/README.md` / `README.zh.md` 的 relay 章节写明
 3. **升级文档需提醒** —— 每次 DSH/pi-ai 升级后重放
 4. **本文件随包发布** —— 路径 `docs/RELAY-DSH-PATCH.md`
+
+---
+
+## 七、Kimi 扩展(2026-12-22):可读摘要跨模型 + 5m/1h 缓存 TTL
+
+本节是 R-9 / R-10 的正文;补丁脚本已把两处改动合并进同一个幂等脚本。
+
+### 7.1 为什么 Kimi 需要单独一条通道
+
+Kimi 的 Responses 端点**不签发加密思考**:即使请求带 `include:["reasoning.encrypted_content"]`,响应的 reasoning item 也只有
+`id/status/summary/type`(官方文档另写明 `encrypted_content` 固定为 `null`)。因此 §一的「`encrypted_content` 非空才放行」
+这条守卫对 Kimi 永远为假 ⇒ 跨模型思考必丢。
+
+Kimi 的可复用载体是**可读**的 `reasoning.summary` / `reasoning.content`。实测(2026-12-22,Coding Plan):只回传第一轮的
+reasoning item(不带原问题、不带最终回答),Pro 与 Flash 都能准确回答摘要中的代号 ⇒ 摘要确实进入后续上下文。
+代价:可读=可编辑=可能损真,**不等价于 MiniMax 的加密推理状态沿袭**。
+
+放行条件因此写成:
+
+```js
+// [dsh-kimi-reasoning-replay] Kimi 不签发 encrypted_content，但端点实测会采用
+// 回放的 summary/content；只放行 kimi-coding/openai-responses 的非空可读推理。
+const isKimiResponses = model.provider === "kimi-coding" && model.api === "openai-responses";
+const hasReadableReasoning = [parsedSig.summary, parsedSig.content]
+    .some((parts) => Array.isArray(parts) && parts.some((part) =>
+        part && typeof part.text === "string" && part.text.trim()));
+if (isKimiResponses && hasReadableReasoning)
+    return block;
+```
+
+守卫不变式:跨 provider、跨 api、空摘要、非 JSON 签名 ⇒ 一律丢弃(与 MiniMax 分支同一套纪律)。
+
+### 7.2 缓存 TTL:Kimi 只认 implicit/5m/1h
+
+pi-ai 的通用映射把 `cacheRetention:"long"` 译成 OpenAI 专有的 `prompt_cache_retention:"24h"`,
+Kimi 端点直接 400(`prompt_cache_retention is not supported`)。修订后:
+
+| cacheRetention | Kimi 出网 | 其它 provider |
+|---|---|---|
+| `short`(默认) | `prompt_cache_options {mode:"implicit",ttl:"5m"}` | 原样不变 |
+| `long` | `prompt_cache_options {mode:"implicit",ttl:"1h"}` | 原样不变(24h/30m) |
+| `none` | 只省略 `prompt_cache_key`(Kimi 无 `explicit` 枚举,不伪造) | 原样不变 |
+
+`prompt_cache_retention` 对 Kimi **恒不发**。
+
+### 7.3 配置侧的兜底(补丁未生效也不炸)
+
+`cordis.patch.yml` 的 `kimi-coding` 同时声明:
+
+```yaml
+        cacheRetention: long
+        compat:
+          supportsLongCacheRetention: false
+```
+
+未打补丁的旧模块因 `supportsLongCacheRetention=false` 而不会发 `24h` ⇒ 配置与补丁谁先落地都安全。
+(`supportsExplicitPromptCacheMode` 在 DSH 侧是 `withhold`,无法配出会发 `30m` 的形态。)
+
+### 7.4 资产与验证
+
+| 资产 | 路径 |
+|---|---|
+| 应用脚本 | `scripts/apply-pi-ai-relay-patch.mjs`(`--check/--apply/--revert/--selftest`,可加 `--pi-ai-dir` 在 fresh 目录预演) |
+| 补丁本体 | `patches/pi-ai-cross-model-ec.patch`、`patches/pi-ai-kimi-cache-ttl.patch` |
+| 修订日志 | `docs/RELAY-REVISION-LOG.md` R-9 / R-10 |
+| 全案 | `docs/2026-12-22-kimi-responses-reuse.md` |
+
+```bash
+node scripts/apply-pi-ai-relay-patch.mjs --check     # 0=完整 1=待应用 2=漂移
+node scripts/apply-pi-ai-relay-patch.mjs --apply     # 幂等;语法失败自动回滚本次写入
+node scripts/apply-pi-ai-relay-patch.mjs --selftest  # 27 例
+```
+
+⚠️ **升级即失效**:补丁打在 DSH npm 闭包内的 pi-ai ⇒ DSH/pi-ai 升级必被覆盖,须按
+`dsh-mcp-governance/scripts/local-patch-manifest.json`(id `pi-ai-relay-ec-r6`)重放;且**补丁靠重启生效**(pi-ai 模块常驻内存)。

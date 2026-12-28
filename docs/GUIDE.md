@@ -647,4 +647,16 @@ guidance = **机制段(自动, 永不可配)** + **纪律段(agg 注入, 三形�
 
 **证据**: ①判据本身对短输出有效(2,898 字符退化流 → `short-repeat` / 211 次重复)⇒ 漏检只在触发点, 不在判据; ②真实语料分带实测(10,773 通道): 200–4095 带 **4,521 条命中 0** ⇒ 补检零误报; ③全量回归 60 会话 / 14,544 受检通道 → 命中 1 条(11-13 12:03 那次 minimax 聚合器退化, `session-<id>`, 75,579 字符, ratio 0.987)⇒ 零误报; ④沙箱端到端三案: 盲区带退化流(2,950 字符)→ `GUARD_DEGENERATED` 捕获(步进检不可能触发 ⇒ 只有终态检能抓到)· 正常短流(1,802 字符)→ 正常结束不误杀 · 长退化流(14,498 字符)→ 步进检照常捕获(既有能力不回退)。
 
-**回归脚本假阴性修复(2026-11-13 实锤)**: `scripts/verify-v46-realdata.mjs` 此前只收 `session-` 前缀的会话目录(实际另有裸 UUID 形态), 且用 node 的 zlib 解压——而会话文件是 DSH 追加写的**多帧 zstd + 自定义帧封装**, node 解不了(实测 `ZSTD_error_prefix_unknown`, 只出首帧)⇒ 报「受检消息通道 0 条」而被误读成「零误报」。现改为: 委托 python 扫描器(`zstandard` 流式解, 判据同源) + 【零会话/零通道即失败】闸 ⇒ 假阴性无法再以「通过」面貌出现; locate 脚本同步补报受检通道数(两脚本口径一致)。
+**回归脚本假阴性修复(2026-11-13 实锤)**: `scripts/verify-v46-realdata.mjs` 此前只收 `session-` 前缀的会话目录(实际另有裸 UUID 形态), 且用 node 的 zlib 解压——而会话文件是 DSH 追加写的**多帧 zstd + 自定义帧封装**, node 解不了(实测 `ZSTD_error_prefix_unknown`, 只出首帧)⇒ 报「受检消息通道 0 条」而被误读成「零误报」。现改为: 委托 python 扫描器(`zstandard` 流式解, 判据同源) + 【零会话/零通道即失败】闸 ⇒ 假阴性无法再以「通过」面貌出现; locate 脚本同步补报受检通道数(两脚本口径一致)
+
+### §三十(2026-12-25): toolUpdate / systemPromptUpdate 能力声明透传
+
+**背景**: DSH 的 on-demand 工具加载(`load_tools`)按 route 的 `LlmResolvedModelInfo.toolUpdate` 声明分流: 有声明 ⇒ 后加的 tool 以 `deferLoading:true` 声明 + 追加 developer `tool-addition` 消息(保前缀, 命中缓存); 无声明 ⇒ 整份 tools 重发 + 剥 developer。moa-native 伪模型的 `resolveModel()` / `prepareCall()` 此前不声明这两个字段。
+
+**改动**:
+- 伪模型声明从真实 serving 路由实时读取(`ctx.llm.resolveModelInfo`, 不缓存): 非 relay 取 aggregator, relay 取 chain 各段交集(任一段不一致 → 不声明), refs 单列观测; **只在真实路由自己声明时才同值声明**(绝不凭空声明——向不支持的 provider 发 `defer_loading` 会 400)。
+- 顶层配置键 `toolUpdateOverride`(`{"provider/model": "addition-only"|"in-history"|"off"}`, 缺省 auto; 参数台账见 `docs/parameters.md`)。
+- 观测: 三条转发分支逐请求记录(tools / deferLoading / developer / tool-addition / tool-removal / toolHistory 计数); 状态端点 `GET /moa-native/toolupdate.json` 输出「伪模型 → 真实 serving 路由 → resolved toolUpdate」表 + 最近 20 条请求。
+- 验收: `node scripts/verify-v51-toolupdate.mjs`(源码静态断言 + 纯函数提取式单测)。
+
+**机制边界(重要)**: moa-native 的 `llm/stream` 监听器对伪 provider 短接 waterfall(不调 `next()`) ⇒ 伪模型声明是**元数据层**(可观测 / request-context), 不进入 dsh-llm `projectToolUpdates`; 真正发往 provider 的投影由内层真实 route 的 adapter 自身声明决定。因此 `toolUpdateOverride` 不能改变真实 provider 请求; 当前生产 serving 路由(pi-ai `openai-responses` 系)均未声明 toolUpdate ⇒ 走全量 tools 路径。。

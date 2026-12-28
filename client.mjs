@@ -950,8 +950,11 @@ window.__ModuleLoader__.load({
 		};
 
 		/* ══ §十三 v17 MoaDock / §十五 v18 交互升级——输入框上方实时阶段横幅(conversation.input.dock 官方 seat, compactplus 同款) ══
-		 * 数据源: HTTP /moa-native/live.json?sid=(ring 实时状态, 零新增埋点); 1s 轮询(running)/8s 静默(v18 修 stale closure 后真正生效);
+		 * 数据源: HTTP /moa-native/live.json?sid=(ring 实时状态, 零新增埋点); 1s 轮询(running)/15s 静默，隐藏页暂停;
 		 * 渲染: REF 各路 ⭕✓✗带耗时 + AGG 等待/流式; 终态 15s 隐藏(精确 timer); ⟲ 缓存轮 10s; ✕ 可关闭至新 entry; 失联静默零打扰 */
+		const MOA_DOCK_RUNNING_POLL_MS = 1000;
+		const MOA_DOCK_IDLE_POLL_MS = 15000;
+		function moaDockDelay(running) { return running ? MOA_DOCK_RUNNING_POLL_MS : MOA_DOCK_IDLE_POLL_MS; }
 		function MoaDock(props) {
 			const sessionId = props && props.sessionId;
 			const [snap, setSnap] = React.useState(null);
@@ -970,16 +973,25 @@ window.__ModuleLoader__.load({
 			React.useEffect(() => {
 				if (!sessionId) return undefined;
 				let alive = true, timer = null;
+				let inFlight = false;
+				const hidden = () => typeof document !== "undefined" && document.hidden;
 				const poll = async () => {
+					if (!alive || inFlight || hidden()) return;
+					inFlight = true;
 					try {
 						const r = await fetch("/moa-native/live.json?sid=" + encodeURIComponent(sessionId), { cache: "no-store" }).then((x) => x.json());
 						if (!alive) return;
 						if (r && r.ok) { snapRef.current = r.entry || null; setSnap(r.entry || null); }
 					} catch (e) { /* 静默: dock 失联不打扰输入区 */ }
-					if (alive) timer = setTimeout(poll, isRunning(snapRef.current) ? 1000 : 8000); /* v18: running 1s/静默 8s */
+					finally {
+						inFlight = false;
+						if (alive && !hidden()) timer = setTimeout(poll, moaDockDelay(isRunning(snapRef.current)));
+					}
 				};
-				poll();
-				return () => { alive = false; if (timer) clearTimeout(timer); };
+				const onVisible = () => { if (!hidden()) { if (timer) clearTimeout(timer); poll(); } };
+				if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVisible);
+				if (!hidden()) poll();
+				return () => { alive = false; if (timer) clearTimeout(timer); if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", onVisible); };
 			}, [sessionId]);
 			/* 精确隐藏: 终态/⟲ 到点重渲染一次(hooks 均在 early-return 之前, 顺序恒定) */
 			React.useEffect(() => {

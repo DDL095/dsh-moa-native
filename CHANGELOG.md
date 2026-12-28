@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.8.0 (2026-12-28)
+
+DSH 0.4.0-rc.1 compatibility release.
+
+### Added
+- **Kimi Responses reasoning reuse + cache TTL** — the pi-ai relay patches gain Kimi Responses reasoning replay (`transform-messages.js`) and explicit 5m/1h prompt-cache TTL (`openai-responses.js`); the relay layer now uses `blockHasNativeReplay`.
+- **§30 capability declaration passthrough** — `toolUpdate` / `systemPromptUpdate` capability declarations pass through to the default and 9 recipes (`toolUpdateOverride`, `/moa-native/toolupdate.json`).
+- **Kimi relay probe & maintenance** — `scripts/verify-kimi-relay-probes.mjs` and the one-page `docs/KIMI-RELAY-PROBE-MAINTENANCE.md`.
+
+### Changed
+- `engines.dsh` upper bound widened to `>=0.2.1-rc.3 <0.5.0-0`; added `tests/rc1-compat.test.mjs`.
+- Relay cross-model native-retention counter gains `keptBlocks` for debug logs (kept semantics unchanged).
+- Dock polling perf: idle timers trimmed; compaction progress write-back fixed.
+
+### Fixed
+- DSH 0.4.0-rc.1 baseline red items: `verify-v49-citations` line-reference re-anchoring; local patch scripts adapted to rc.1 multi-baseline atomic replay.
+
 ## 4.7.5 (2026-12-16)
 
 Documentation and packaging follow-up.
